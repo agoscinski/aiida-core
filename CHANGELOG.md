@@ -2,7 +2,25 @@
 
 ## Unreleased
 
+### Owned data containers
+
+`aiida.orm.DataList` holds an ordered sequence of data nodes, and `aiida.orm.DataDict` maps string keys to data nodes.
+Both can mix node types and contain other containers.
+Use them as process inputs and outputs, like other `Data` nodes.
+Storing a container also stores its unstored members and claims ownership of them.
+A `DataList` can also reference a stored standalone node that is not itself a container.
+
+Archives preserve membership between exported nodes.
+Exporting a member includes its containing nodes; use `verdi archive create --contains-forward` to also include the members of exported containers.
+
+Deleting a container deletes its owned descendants by default.
+Use `verdi node delete --no-contains-forward` to keep surviving owned members as standalone nodes.
+
 ### Breaking changes
+
+The `aiida.container` entry-point group and `aiida.plugins.ContainerFactory` from earlier v3 development builds have been removed.
+Use `aiida.data:core.data_list`, `aiida.data:core.data_dict`, and `aiida.plugins.DataFactory` instead.
+Stored node types are unchanged.
 
 `verdi quicksetup` and its Python entry point `aiida.cmdline.commands.cmd_setup.quicksetup` have been removed.
 Use `verdi presto --use-postgres` for automated PostgreSQL setup, `verdi profile setup core.psql_dos` for manual configuration, or `aiida.manage.configuration.create_profile()` to create a profile from Python.
