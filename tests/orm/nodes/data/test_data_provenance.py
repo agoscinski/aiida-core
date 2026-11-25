@@ -205,3 +205,18 @@ def test_owned_output_preserves_port_path(port):
         output = outputs[port]
         assert recorded.link_label == port
     assert output.uuid == recorded.node.uuid != container[0].uuid
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_workfunction_rejects_owned_child_output():
+    """Workfunctions must return the container, not an owned child."""
+    from aiida.common.exceptions import InvalidOperation
+    from aiida.engine import workfunction
+
+    @workfunction
+    def first(container):
+        return container[0]
+
+    container = DataList([Int(1)]).store()
+    with pytest.raises(InvalidOperation, match='cannot return an owned container child'):
+        first(container)

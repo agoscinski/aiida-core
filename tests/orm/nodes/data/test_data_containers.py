@@ -521,6 +521,16 @@ def test_draft_member_can_store_independently():
     assert not container.is_stored
 
 
+def test_membership_reload_relational():
+    """Membership reloads from relational storage, not attributes."""
+    container = DataList([Int(1)])
+    container.store()
+    reloaded = load_node(container.pk)
+    assert isinstance(reloaded[0], Int)
+    assert '_container_element_type' not in reloaded.base.attributes.all
+    assert '_container_membership' not in reloaded.base.attributes.all
+
+
 def test_equal_copies_equal_hashes():
     """Independent copies (different UUIDs) hash equally: UUIDs/owners excluded."""
     first = DataList([Int(1), Int(2)])
