@@ -10,6 +10,7 @@
 
 import typing as t
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from datetime import datetime
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,6 +19,7 @@ from typing_extensions import Self
 
 from aiida.common import exceptions
 from aiida.common.lang import override, type_check
+from aiida.common.links import LinkType
 from aiida.orm.implementation import BackendNode, BackendNodeCollection
 from aiida.orm.implementation.utils import clean_value, validate_attribute_extra_key
 from aiida.storage.psql_dos.models import node as models
@@ -208,9 +210,7 @@ class SqlaNode(entities.SqlaModelEntity[models.DbNode], ExtrasMixin, BackendNode
         ownership_contract.validate_provenance_link_type(link_type)
         session = self.backend.get_session()
 
-        # Membership rows are containment edges, not provenance: direct low-level provenance links to owned
-        # children are rejected at the backend contract level (automatic copying belongs at the deferred
-        # process-boundary integration).
+        # Member provenance links are written in bulk together with the ordinary process links.
         ownership_contract.assert_no_provenance_link_to_owned(
             session, self.MODEL_CLASS, endpoint_id=source.pk, role='source'
         )
@@ -259,21 +259,39 @@ class SqlaNode(entities.SqlaModelEntity[models.DbNode], ExtrasMixin, BackendNode
         if clean:
             self.clean_values()
 
-        session.add(self.model)
+        calculation_inputs = {
+            pk: source
+            for source, kind, _ in links or ()
+            if kind is LinkType.INPUT_CALC and (pk := source.pk) is not None
+        }
+        container_ids = {pk for pk, source in calculation_inputs.items() if _is_container_node_type(source.node_type)}
 
-        if links:
-            for link_triple in links:
+        with self.backend.transaction() if container_ids else nullcontext():
+            session.add(self.model)
+            for link_triple in links or ():
                 self._add_link(*link_triple)
 
-        if not session.in_nested_transaction():
-            try:
-                session.commit()
-            except SQLAlchemyError:
-                session.rollback()
-                raise
-        else:
-            # Make sure the new addition is flushed to, e.g., populate automatic primary keys.
-            session.flush()
+            if container_ids:
+                from aiida.storage.ownership import store_container_input_links
+
+                calculation_id = self.pk
+                assert calculation_id is not None
+                store_container_input_links(
+                    self.backend,
+                    calculation_id=calculation_id,
+                    container_ids=container_ids,
+                    direct_input_ids=set(calculation_inputs),
+                )
+
+            if not session.in_nested_transaction():
+                try:
+                    session.commit()
+                except SQLAlchemyError:
+                    session.rollback()
+                    raise
+            else:
+                # Make sure the new addition is flushed to, e.g., populate automatic primary keys.
+                session.flush()
 
         return self
 
