@@ -39,6 +39,8 @@ if t.TYPE_CHECKING:
 
 __all__ = ('DataContainer', 'DataDict', 'DataList')
 
+_Member = t.TypeVar('_Member', bound=Data)
+
 
 def is_container_node(node: t.Any) -> bool:
     """Return whether ``node`` is an owned-data container (``DataList``/``DataDict``)."""
@@ -575,7 +577,7 @@ _ContainerBase = DataContainer
 
 
 @t.final
-class DataList(DataContainer):
+class DataList(DataContainer, t.Generic[_Member]):
     """An ordered container that retains each member's node identity.
 
     On storage, the list owns unstored nodes and references stored standalone leaf
@@ -694,7 +696,7 @@ class DataList(DataContainer):
 
 
 @t.final
-class DataDict(DataContainer):
+class DataDict(DataContainer, t.Generic[_Member]):
     """An insertion-ordered mapping from literal string keys to data nodes.
 
     Values must be unstored when the dictionary claims ownership. Keys may contain
