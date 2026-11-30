@@ -177,6 +177,43 @@ def test_input_calc_links_for_nested_members():
     )
 
 
+def test_ensure_standalone_rejects_deleted_node():
+    """A retained handle to a deleted node is not a standalone input."""
+    from aiida.common.exceptions import NotExistent
+    from aiida.orm.nodes.data.container import ensure_standalone
+    from aiida.tools import delete_nodes
+
+    node = Int(1).store()
+    pk = node.pk
+    # Keep the handle's primary key even when the session deletes the row.
+    node.backend.get_session().expunge(node.backend_entity.bare_model)
+    assert delete_nodes([pk], dry_run=False) == ({pk}, True)
+
+    assert node.is_stored
+    with pytest.raises(NotExistent, match=f'Node {pk} does not exist'):
+        ensure_standalone(node)
+
+
+def test_ensure_standalone_propagates_ownership_query_failure(monkeypatch):
+    """A failed ownership query must not pass an owned child through unchanged."""
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    from aiida.orm.nodes.data.container import ensure_standalone
+
+    container = DataList([Int(1)]).store()
+    child = container[0]
+    error = OperationalError('SELECT owner_id', None, RuntimeError('database unavailable'))
+
+    def fail_query(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(Session, 'query', fail_query)
+    with pytest.raises(OperationalError) as raised:
+        ensure_standalone(child)
+    assert raised.value is error
+
+
 def test_calcfunction_owned_child_output(aiida_profile_clean):
     """Returning an owned container child records a standalone copy; the caller handle stays usable."""
     from aiida.engine import calcfunction, run_get_node

@@ -60,19 +60,24 @@ def _joined_transaction(backend: t.Any) -> Iterator[None]:
 
 
 def stored_owner_id(node: Node) -> int | None:
-    """Return the stored owner ID, or ``None`` for unstored nodes, standalone nodes or backends without ownership."""
+    """Return the stored owner ID, or ``None`` for unstored nodes, standalone nodes or backends without ownership.
+
+    :raises aiida.common.exceptions.NotExistent: if a stored node no longer has a database row.
+    """
     if not node.is_stored:
         return None
     get_models = getattr(node.backend, '_ownership_models', None)
     get_session = getattr(node.backend, 'get_session', None)
     if get_models is None or get_session is None:
         return None
-    try:
-        node_model, _ = get_models()
-        with _joined_transaction(node.backend):
-            return get_session().query(node_model.owner_id).filter(node_model.id == node.pk).scalar()
-    except Exception:
-        return None
+    pk = node.pk
+    node_model, _ = get_models()
+    with _joined_transaction(node.backend):
+        row = get_session().query(node_model.owner_id).filter(node_model.id == pk).one_or_none()
+    if row is None:
+        msg = f'Node {pk} does not exist.'
+        raise exceptions.NotExistent(msg)
+    return row.owner_id
 
 
 def is_owned(node: Node) -> bool:
