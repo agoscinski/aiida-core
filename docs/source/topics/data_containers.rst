@@ -84,7 +84,8 @@ Copies and references
 
 Insertion retains the exact node supplied; it neither clones it nor claims ownership.
 Removing a draft member returns the same node unchanged.
-Process nodes cannot be inserted: only data nodes and nested containers are eligible.
+Process nodes and codes cannot be inserted, even as references.
+Pass codes as separate process inputs instead.
 
 Storing a container claims ownership of its unstored members.
 If a node appears in more than one membership in the proposed tree or is already owned, ``store()`` raises ``IntegrityError`` without storing any part of the tree.
