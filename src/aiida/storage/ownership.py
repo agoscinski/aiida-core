@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import typing as t
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -584,7 +584,7 @@ def attach_membership(
 ) -> None:
     """Write membership edges and their owner references in one transaction.
 
-    Join an enclosing transaction if present.
+    Use a savepoint inside an enclosing transaction so a failed batch cannot commit partially.
 
     :param backend: SQL storage backend that supports ownership writes.
     :param owner_id: stored container ID.
@@ -618,8 +618,7 @@ def _write_membership(
     merge: bool,
 ) -> None:
     node_model, membership_model, link_model = backend.get_ownership_write_models()
-    session = backend.get_session()
-    with nullcontext() if backend.in_transaction else backend.transaction():
+    with backend.transaction() as session:
         owner = session.query(node_model).filter(node_model.id == owner_id).one_or_none()
         if owner is None:
             msg = f'Owner node {owner_id} does not exist.'

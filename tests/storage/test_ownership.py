@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from aiida.common import exceptions
 from aiida.common.links import LinkType
-from aiida.orm import Data
+from aiida.orm import Data, load_node
 from aiida.orm.entities import EntityTypes
 from aiida.storage import ownership
 from aiida.storage.ownership import (
@@ -291,6 +291,24 @@ class TestAtomicAttach:
         session = backend.get_session()
         edges = session.query(membership_model).filter(membership_model.owner_id == owner.pk).order_by('position').all()
         assert [(edge.position, edge.key) for edge in edges] == [(0, 'b'), (1, 'a')]
+
+    def test_failed_attach_rolls_back_before_outer_commit(self, backend) -> None:
+        """Catching a failed membership write does not commit a partial batch."""
+        if backend.get_session().get_bind().dialect.name != 'sqlite':
+            pytest.skip('exercise the SQLite membership key check')
+
+        owner, children = _make_graph(owner_type=DICT_OWNER_TYPE)
+        witness = Data()
+        with backend.transaction():
+            witness.store()
+            with pytest.raises(exceptions.IntegrityError, match='Membership keys cannot exceed'):
+                ownership.attach_membership(backend, owner.pk, _specs(children, keys=['valid', 'x' * 256]))
+
+        assert load_node(witness.uuid).pk == witness.pk
+        node_model, membership_model = backend._ownership_models()
+        session = backend.get_session()
+        assert session.query(membership_model).filter_by(owner_id=owner.pk).all() == []
+        assert [session.get(node_model, child.pk).owner_id for child in children] == [None, None]
 
     def test_empty_attach_writes_no_rows(self, backend):
         owner, _ = _make_graph(child_types=())
