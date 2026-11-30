@@ -204,13 +204,19 @@ def test_store_validates_each_leaf_once():
 @pytest.mark.parametrize('missing_plugin', [False, True])
 def test_materialize_container_element_plugin(backend, missing_plugin):
     """Typed access distinguishes a missing entry point from a genuine base Data node."""
+    from sqlalchemy import update
+
     from aiida.common.exceptions import MissingEntryPointError
-    from aiida.orm.entities import EntityTypes
 
     child = Data()
     container = DataList([child]).store()
     if missing_plugin:
-        backend.bulk_update(EntityTypes.NODE, [{'id': child.pk, 'node_type': 'data.core.nonexistent.Missing.'}])
+        # Simulate a stored node whose plugin is no longer available.
+        node_model, _, _ = backend.get_ownership_write_models()
+        with backend.transaction() as session:
+            session.execute(
+                update(node_model).where(node_model.id == child.pk).values(node_type='data.core.nonexistent.Missing.')
+            )
     reloaded = load_node(container.pk)
     if missing_plugin:
         with pytest.raises(MissingEntryPointError, match='cannot load container element'):

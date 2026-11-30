@@ -507,14 +507,15 @@ def validate_bulk_node_insert(rows: list[dict]) -> None:
 
 
 def validate_bulk_node_update(rows: list[dict]) -> None:
-    """Protect stored ownership from bulk updates; the database has no immutability trigger.
+    """Protect the stored fields that determine whether membership is valid.
 
-    :raises IntegrityError: if an update touches ``owner_id``.
+    :raises IntegrityError: if an update touches ``owner_id`` or ``node_type``.
     """
     for row in rows:
-        if 'owner_id' in row:
-            msg = 'Cannot update stored ownership: `owner_id` is immutable once stored.'
-            raise IntegrityError(msg)
+        for column in ('owner_id', 'node_type'):
+            if column in row:
+                msg = f'Cannot bulk update stored nodes: `{column}` is immutable once stored.'
+                raise IntegrityError(msg)
 
 
 def validate_provenance_link_type(value: object) -> None:

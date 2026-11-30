@@ -62,6 +62,22 @@ def test_bulk_update_rejects_provenance_link_rewrite(writable_backend):
     assert calculation.base.links.get_incoming(link_type=LinkType.INPUT_CALC).one().node == source
 
 
+def test_bulk_update_rejects_node_retyping(writable_backend):
+    """Reject node type rewrites without blocking metadata updates."""
+    backend = writable_backend
+    child = orm.Int(1, backend=backend)
+    owner = orm.DataList([child], backend=backend).store()
+    with pytest.raises(exceptions.IntegrityError, match=r'node_type.*immutable'):
+        backend.bulk_update(EntityTypes.NODE, [{'id': owner.pk, 'node_type': orm.DataDict.class_node_type}])
+
+    backend.bulk_update(EntityTypes.NODE, [{'id': owner.pk, 'label': 'updated', 'extras': {'updated': True}}])
+    reloaded = orm.Node.get_collection(backend).get(uuid=owner.uuid)
+    assert isinstance(reloaded, orm.DataList)
+    assert reloaded[0].uuid == child.uuid
+    assert reloaded.label == 'updated'
+    assert reloaded.base.extras.all == {'updated': True}
+
+
 class TestBackend:
     """Test backend."""
 

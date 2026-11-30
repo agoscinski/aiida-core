@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from aiida.common import exceptions
 from aiida.common.links import LinkType
-from aiida.orm import CalcJobNode, Data, load_node
+from aiida.orm import CalcJobNode, Data, DataDict, DataList, Float, Int, load_node
 from aiida.orm.entities import EntityTypes
 from aiida.orm.utils.links import LinkTriple
 from aiida.storage import ownership
@@ -37,25 +37,14 @@ PROCESS_TYPE = 'process.calculation.calcjob.CalcJobNode.'
 
 
 def _make_graph(owner_type=LIST_OWNER_TYPE, child_types=(FLOAT_TYPE, FLOAT_TYPE)):
-    """Return ``(owner, children)`` stored standalone nodes, owner retagged as container."""
-    from aiida.orm import QueryBuilder  # noqa: F401  (keeps backend session settled)
-
-    owner = Data().store()
-    children = [Data().store() for _ in child_types]
-    # Retag stored rows at the backend level: tests operate on stored
-    # ``node_type`` identifier strings, never on ORM plugin classes.
-    backend = owner.backend
-    backend.bulk_update(
-        EntityTypes.NODE,
-        [
-            {'id': owner.pk, 'node_type': owner_type},
-            *(
-                {'id': child.pk, 'node_type': child_type}
-                for child, child_type in zip(children, child_types, strict=True)
-            ),
-        ],
-    )
-    return owner, children
+    """Return a stored owner and standalone child candidates with the given types."""
+    factories = {
+        LIST_OWNER_TYPE: DataList,
+        DICT_OWNER_TYPE: DataDict,
+        FLOAT_TYPE: lambda: Float(1.0),
+        INT_TYPE: lambda: Int(1),
+    }
+    return factories[owner_type]().store(), [factories[child_type]().store() for child_type in child_types]
 
 
 def _specs(children, keys=None, start=0):
@@ -352,8 +341,7 @@ class TestAtomicAttach:
 
     def test_exclusive_ownership(self, backend):
         owner_a, children = _make_graph()
-        owner_b = Data().store()
-        backend.bulk_update(EntityTypes.NODE, [{'id': owner_b.pk, 'node_type': LIST_OWNER_TYPE}])
+        owner_b = DataList().store()
         ownership.attach_membership(backend, owner_a.pk, _specs(children))
         node_model, _ = backend._ownership_models()
         session = backend.get_session()
@@ -396,8 +384,7 @@ class TestAtomicAttach:
 
     def test_process_child_rejected(self, backend):
         owner, _ = _make_graph(child_types=())
-        proc = Data().store()
-        backend.bulk_update(EntityTypes.NODE, [{'id': proc.pk, 'node_type': PROCESS_TYPE}])
+        proc = CalcJobNode().store()
         with pytest.raises(exceptions.IntegrityError, match='Ineligible child'):
             ownership.attach_membership(
                 backend, owner.pk, [{'child_id': proc.pk, 'child_node_type': PROCESS_TYPE, 'position': 0, 'key': None}]
