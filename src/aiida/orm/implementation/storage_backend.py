@@ -340,7 +340,7 @@ class StorageBackend(abc.ABC):
         :param data: A list of dictionaries, containing fields of the backend model to update,
             and the `id` field (a.k.a primary key)
 
-        :raises: ``IntegrityError`` if the keys in a row are not a subset of the columns in the table
+        :raises aiida.common.exceptions.IntegrityError: if a row has invalid columns or the entity is a provenance link.
         """
 
     def delete(self) -> None:

@@ -373,10 +373,8 @@ class SqliteTempBackend(StorageBackend):
 
             ownership_contract.validate_bulk_node_update(rows)
         if entity_type is EntityTypes.LINK:
-            from aiida.storage.ownership import validate_provenance_link_type
-
-            for row in rows:
-                validate_provenance_link_type(row.get('type'))
+            msg = 'Cannot bulk update provenance links.'
+            raise IntegrityError(msg)
         session = self.get_session()
         with nullcontext() if self.in_transaction else self.transaction():
             session.execute(update(mapper), rows)

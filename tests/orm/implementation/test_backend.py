@@ -19,6 +19,7 @@ import sys
 import textwrap
 import uuid
 import weakref
+from contextlib import closing
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,6 +29,37 @@ from aiida.common import exceptions
 from aiida.common.links import LinkType
 from aiida.orm.entities import EntityTypes
 from aiida.orm.implementation import storage_backend as storage_backend_module
+
+
+@pytest.fixture(params=['profile', 'sqlite-temp'])
+def writable_backend(request, backend, tmp_path):
+    """Exercise the writable profile and temporary SQLite implementations."""
+    if request.param == 'profile':
+        yield backend
+    else:
+        from aiida.storage.sqlite_temp import SqliteTempBackend
+
+        profile = SqliteTempBackend.create_profile(filepath=str(tmp_path / 'storage'))
+        with closing(SqliteTempBackend(profile)) as temporary:
+            yield temporary
+
+
+def test_bulk_update_rejects_provenance_link_rewrite(writable_backend):
+    """A partial update cannot turn a normal provenance link into a link to an owned child."""
+    backend = writable_backend
+    source = orm.Data(backend=backend).store()
+    calculation = orm.CalcJobNode(backend=backend).store()
+    child = orm.Int(1, backend=backend)
+    orm.DataList([child], backend=backend).store()
+    (link_id,) = backend.bulk_insert(
+        EntityTypes.LINK,
+        [{'input_id': source.pk, 'output_id': calculation.pk, 'type': LinkType.INPUT_CALC.value, 'label': 'input'}],
+    )
+
+    with pytest.raises(exceptions.IntegrityError, match='Cannot bulk update provenance links'):
+        backend.bulk_update(EntityTypes.LINK, [{'id': link_id, 'input_id': child.pk}])
+
+    assert calculation.base.links.get_incoming(link_type=LinkType.INPUT_CALC).one().node == source
 
 
 class TestBackend:
