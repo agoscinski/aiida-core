@@ -42,8 +42,7 @@ from aiida.engine.processes.graphs.expressions import (
     PythonExpression,
     Reference,
     Scalar,
-    bind_member_arguments,
-    check_member_argument_types,
+    bind_inline_member_arguments,
     infer_binary_type,
     member_receiver_type,
 )
@@ -260,6 +259,17 @@ class _Reference:
     def boundary_shape(self) -> Shape:
         """Declare the reference as an input of a dispatched child region."""
         return required_shape(self.shape) if isinstance(self.shape, LeafType) else self.shape
+
+
+_ProcessHandle: t.TypeAlias = FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle
+
+
+@dataclass(frozen=True)
+class _CallTarget:
+    """A callable declaration resolved at build time, not a wire or a process call."""
+
+    name: str
+    handle: _ProcessHandle
 
 
 _Value: t.TypeAlias = _Reference | Scalar
@@ -1297,36 +1307,9 @@ def _lower_region_body(state: _LoweringState, outputs: dict[str, _Reference]) ->
     )
 
 
-def _call_target_name(state: _LoweringState, expression: ast.expr) -> str:
-    """Return the name of a direct call site, rejecting shadowed or indirect calls."""
-    if not isinstance(expression, ast.Call):
-        msg = (
-            'calls resolve by module-level name to importable declarations; '
-            + 'call tasks and graphs by their plain names instead'
-        )
-        _reject(state, node=expression, reason=msg)
-    if isinstance(expression.func, ast.Name):
-        if expression.func.id in state.names:
-            msg = (
-                'a name cannot be both a wire and a declaration; '
-                + f'{expression.func.id!r} is also used as a result name; rename one of them instead'
-            )
-            _reject(state, node=expression, reason=msg)
-        return expression.func.id
-    if isinstance(expression.func, ast.Attribute):
-        return _dotted_name(state, expression=expression)
-    msg = (
-        'calls resolve by module-level name to importable declarations; '
-        + 'call tasks and graphs by their plain names instead'
-    )
-    _reject(state, node=expression, reason=msg)
-
-
-def _split_dotted(expression: ast.Call) -> tuple[str, list[str]] | None:
-    """Split a dotted call target into its base name and attributes, innermost first."""
-    if not isinstance(expression.func, ast.Attribute):
-        return None
-    node: ast.expr = expression.func
+def _split_dotted(expression: ast.Attribute) -> tuple[str, list[str]] | None:
+    """Split a dotted expression into its base name and attributes, innermost first."""
+    node: ast.expr = expression
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
@@ -1336,37 +1319,32 @@ def _split_dotted(expression: ast.Call) -> tuple[str, list[str]] | None:
     return node.id, parts
 
 
-def _dotted_name(state: _LoweringState, expression: ast.Call) -> str:
-    """Return the last attribute of a dotted call target like `my_module.add`."""
-    split = _split_dotted(expression)
-    if split is None:
+def _bind_callable(state: _LoweringState, expression: ast.expr) -> _CallTarget:
+    """Resolve a callable declaration independently of its invocation."""
+    namespace = state.definition.function.__globals__
+    if isinstance(expression, ast.Name):
+        base = expression.id
+        parts: list[str] = []
+    elif isinstance(expression, ast.Attribute) and (dotted := _split_dotted(expression)) is not None:
+        base, parts = dotted
+    else:
         msg = (
             'calls resolve by module-level name to importable declarations; '
             + 'call tasks and graphs by their plain names instead'
         )
         _reject(state, node=expression, reason=msg)
-    base, parts = split
     if base in state.names:
         msg = (
             'a name cannot be both a wire and a declaration; '
             + f'{base!r} is also used as a result name; rename one of them instead'
         )
         _reject(state, node=expression, reason=msg)
-    return parts[0]
-
-
-def _registered_target(
-    state: _LoweringState, expression: ast.expr, name: str
-) -> FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle:
-    """Return the task handle or graph behind a call target."""
-    namespace = state.definition.function.__globals__
-    label = name
-    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute):
-        target, label = _resolve_dotted(state, expression=expression)
+    if parts:
+        target, label = _resolve_dotted(state, expression=expression, base=base, parts=parts)
     else:
-        target = namespace.get(name)
+        target, label = namespace.get(base), base
     if isinstance(target, (FunctionTaskHandle, CalcJobTaskHandle, WorkChainTaskHandle, GraphHandle)):
-        return target
+        return _CallTarget(name=parts[0] if parts else base, handle=target)
     if target is None and label in vars(builtins):
         msg = (
             'built-ins run as plain Python with no record kept; '
@@ -1383,11 +1361,8 @@ def _registered_target(
     _reject(state, node=expression, reason=msg)
 
 
-def _resolve_dotted(state: _LoweringState, expression: ast.Call) -> tuple[t.Any, str]:
+def _resolve_dotted(state: _LoweringState, *, expression: ast.expr, base: str, parts: list[str]) -> tuple[object, str]:
     """Resolve a dotted call target through modules, returning the declaration and its path."""
-    split = _split_dotted(expression)
-    assert split is not None, 'dotted targets are validated before resolution'
-    base, parts = split
     namespace = state.definition.function.__globals__
     dotted = '.'.join([base, *reversed(parts)])
     target = namespace.get(base)
@@ -1470,8 +1445,8 @@ def _solved_spec(
 
 def _bind_process_expression(state: _LoweringState, source: ast.Call) -> ProcessCallExpression:
     """Resolve a call and recursively bind its arguments without placing it."""
-    name = _call_target_name(state, expression=source)
-    handle = _registered_target(state, expression=source, name=name)
+    callable_target = _bind_callable(state, source.func)
+    name, handle = callable_target.name, callable_target.handle
     target: TaskIR | GraphIR = (
         _lower_graph(handle, stack=state.stack) if isinstance(handle, GraphHandle) else handle._task_spec
     )
@@ -1827,7 +1802,7 @@ def _bind_call_expression(state: _LoweringState, source: ast.Call) -> ProcessCal
             and state.definition.function.__globals__.get(parent.id, int) is int
         ):
             return _bind_member_call(state, source, source.func, on_int_type=True)
-        split = _split_dotted(source)
+        split = _split_dotted(source.func)
         if split is None or (
             split[0] in state.names and not inspect.ismodule(state.definition.function.__globals__.get(split[0]))
         ):
@@ -1845,18 +1820,30 @@ def _bind_member_call(
         _reject(state, node=target, reason=str(exception))
 
     member = target.attr
+    positional, keywords = _bind_member_operands(state, source)
+    try:
+        arguments = bind_inline_member_arguments(
+            receiver_type,
+            member,
+            positional,
+            keywords,
+            has_receiver=receiver is not None,
+            type_of=lambda argument: _operand_type(state, argument),
+        )
+    except GraphTypeCheckError as exception:
+        _reject(state, node=source, reason=str(exception))
+    return MemberCall(receiver_type=receiver_type, member=member, receiver=receiver, arguments=arguments)
+
+
+def _bind_member_operands(state: _LoweringState, source: ast.Call) -> tuple[list[Expression], dict[str, Expression]]:
+    """Bind explicit operands independently of the member's receiver and evaluation rules."""
     positional = [_bind_expression(state, value, allow_call=True) for value in source.args]
     keywords: dict[str, Expression] = {}
     for keyword in source.keywords:
         if keyword.arg is None or keyword.arg in keywords:
-            _reject(state, node=keyword, reason='inline members need explicit, unique keyword arguments')
+            _reject(state, node=keyword, reason='members need explicit, unique keyword arguments')
         keywords[keyword.arg] = _bind_expression(state, keyword.value, allow_call=True)
-    try:
-        arguments = bind_member_arguments(member, positional, keywords, has_receiver=receiver is not None)
-        check_member_argument_types(member, {name: _operand_type(state, value) for name, value in arguments.items()})
-    except GraphTypeCheckError as exception:
-        _reject(state, node=source, reason=str(exception))
-    return MemberCall(receiver_type=receiver_type, member=member, receiver=receiver, arguments=arguments)
+    return positional, keywords
 
 
 def _lower_value(state: _LoweringState, expression: ast.expr, *, allow_call: bool = False) -> _Value:

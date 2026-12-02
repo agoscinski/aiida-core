@@ -211,7 +211,7 @@ def test_member_reports_value_dependent_failure() -> None:
         (expressions.invalid_member_arguments, 'invalid arguments for inline member'),
         (expressions.invalid_member_argument_type, r'`int.to_bytes` argument `length` requires non-nullable `int`'),
         (expressions.invalid_property_receiver, 'require a receiver with a supported builtin type'),
-        (expressions.invalid_class_member, 'requires an integer instance'),
+        (expressions.invalid_class_member, 'requires an instance of `int`'),
         (expressions.invalid_from_bytes_argument, r'`int.from_bytes` argument `bytes` requires non-nullable `bytes`'),
     ],
 )

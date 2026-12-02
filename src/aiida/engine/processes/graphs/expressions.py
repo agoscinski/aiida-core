@@ -103,7 +103,7 @@ class MemberCall(t.Generic[_Operand_co]):
     @property
     def value_type(self) -> LeafType:
         """Return the result type declared by the member registry."""
-        return LeafType(types=(_member_spec(self.member).result_type,))
+        return LeafType(types=(_member_spec(self.receiver_type, self.member).result_type,))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -129,6 +129,63 @@ PythonExpression: t.TypeAlias = (
 )
 
 
+_T = t.TypeVar('_T')
+_NODE_TYPES = {int: Int, str: Str, bool: Bool}
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemberSignature:
+    """The arguments a graph member accepts, independent of how it executes."""
+
+    signature: inspect.Signature = field(default_factory=inspect.Signature)
+    parameter_types: Mapping[str, type] = field(default_factory=dict)
+    literal_parameters: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_callable(
+        cls,
+        function: Callable[..., object],
+        *,
+        parameter_types: Mapping[str, type],
+        omit_receiver: bool,
+        literal_parameters: frozenset[str] = frozenset(),
+    ) -> MemberSignature:
+        """Read the call shape while keeping graph argument restrictions explicit."""
+        signature = inspect.signature(function)
+        if omit_receiver:
+            signature = signature.replace(parameters=tuple(signature.parameters.values())[1:])
+        return cls(signature=signature, parameter_types=parameter_types, literal_parameters=literal_parameters)
+
+    def bind(
+        self,
+        label: str,
+        positional: Sequence[_T],
+        keywords: Mapping[str, _T],
+        *,
+        type_of: Callable[[_T], ValueType],
+    ) -> dict[str, _T]:
+        """Bind and check the arguments supplied to this member."""
+        try:
+            arguments = t.cast('dict[str, _T]', self.signature.bind(*positional, **keywords).arguments)
+        except TypeError as exception:
+            msg = f'invalid arguments for {label}: {exception}.'
+            raise GraphTypeCheckError(msg) from exception
+        for name, operand in arguments.items():
+            expected = self.parameter_types[name]
+            if name in self.literal_parameters and not isinstance(operand, Literal):
+                msg = f'{label} argument `{name}` requires a literal `{expected.__name__}`.'
+                raise GraphTypeCheckError(msg)
+            value_type = type_of(operand)
+            if (
+                not isinstance(value_type, LeafType)
+                or not value_type.types
+                or any(kind not in (expected, _NODE_TYPES.get(expected, expected)) for kind in value_type.types)
+            ):
+                msg = f'{label} argument `{name}` requires non-nullable `{expected.__name__}`.'
+                raise GraphTypeCheckError(msg)
+        return arguments
+
+
 @dataclass(frozen=True, kw_only=True)
 class _MemberSpec:
     implementation: Callable[..., object]
@@ -137,11 +194,13 @@ class _MemberSpec:
     on_type: bool = False
 
     @cached_property
-    def signature(self) -> inspect.Signature:
+    def signature(self) -> MemberSignature:
         if not self.parameter_types:
             # Builtins such as int.conjugate do not expose an inspectable signature.
-            return inspect.Signature((inspect.Parameter('self', inspect.Parameter.POSITIONAL_ONLY),))
-        return inspect.signature(self.implementation)
+            return MemberSignature()
+        return MemberSignature.from_callable(
+            self.implementation, parameter_types=self.parameter_types, omit_receiver=not self.on_type
+        )
 
 
 _INT_MEMBERS = {
@@ -163,9 +222,8 @@ _INT_MEMBERS = {
 }
 if sys.version_info >= (3, 12):
     _INT_MEMBERS['is_integer'] = _MemberSpec(implementation=int.is_integer, result_type=bool)
+_INLINE_MEMBERS = {InlineType.INT: _INT_MEMBERS}
 _NATIVE_TYPES = {InlineType.INT: int}
-_NODE_TYPES = {int: Int, str: Str, bool: Bool}
-_T = t.TypeVar('_T')
 
 
 def member_receiver_type(value_type: ValueType) -> InlineType:
@@ -176,48 +234,32 @@ def member_receiver_type(value_type: ValueType) -> InlineType:
     raise GraphTypeCheckError(msg)
 
 
-def _member_spec(member: str) -> _MemberSpec:
-    if (spec := _INT_MEMBERS.get(member)) is not None:
+def _member_spec(receiver_type: InlineType, member: str) -> _MemberSpec:
+    if (spec := _INLINE_MEMBERS[receiver_type].get(member)) is not None:
         return spec
-    if member == 'is_integer':
+    if (receiver_type, member) == (InlineType.INT, 'is_integer'):
         msg = 'inline member `int.is_integer` requires Python 3.12 or later.'
     else:
-        msg = f'inline member `int.{member}` is not supported.'
+        msg = f'inline member `{receiver_type.value}.{member}` is not supported.'
     raise GraphTypeCheckError(msg)
 
 
-def bind_member_arguments(
-    member: str, args: Sequence[_T], kwargs: Mapping[str, _T], *, has_receiver: bool
+def bind_inline_member_arguments(
+    receiver_type: InlineType,
+    member: str,
+    positional: Sequence[_T],
+    keywords: Mapping[str, _T],
+    *,
+    has_receiver: bool,
+    type_of: Callable[[_T], ValueType],
 ) -> dict[str, _T]:
-    """Bind positional and keyword syntax to the builtin's parameter names."""
-    spec = _member_spec(member)
+    """Check receiver usage and bind arguments to the registered inline member."""
+    spec = _member_spec(receiver_type, member)
+    label = f'inline member `{receiver_type.value}.{member}`'
     if not has_receiver and not spec.on_type:
-        msg = f'inline member `int.{member}` requires an integer instance.'
+        msg = f'{label} requires an instance of `{receiver_type.value}`.'
         raise GraphTypeCheckError(msg)
-    signature = spec.signature
-    prefix = (None,) if not spec.on_type else ()
-    try:
-        bound = signature.bind(*prefix, *args, **kwargs)
-    except TypeError as exception:
-        msg = f'invalid arguments for inline member `{member}`: {exception}.'
-        raise GraphTypeCheckError(msg) from exception
-    if prefix:
-        del bound.arguments[next(iter(signature.parameters))]
-    return t.cast('dict[str, _T]', bound.arguments)
-
-
-def check_member_argument_types(member: str, arguments: Mapping[str, ValueType]) -> None:
-    """Check bound argument types against the member's declared parameter types."""
-    spec = _member_spec(member)
-    for name, value_type in arguments.items():
-        expected = spec.parameter_types[name]
-        if (
-            not isinstance(value_type, LeafType)
-            or not value_type.types
-            or any(kind not in (expected, _NODE_TYPES.get(expected, expected)) for kind in value_type.types)
-        ):
-            msg = f'inline member `int.{member}` argument `{name}` requires non-nullable `{expected.__name__}`.'
-            raise GraphTypeCheckError(msg)
+    return spec.signature.bind(label, positional, keywords, type_of=type_of)
 
 
 def _numeric_types(value_type: ValueType) -> tuple[type, ...]:
@@ -257,9 +299,14 @@ def infer_expression(expression: PythonExpression, scope: NamespaceType) -> Leaf
     if isinstance(expression, MemberCall):
         if expression.receiver is not None:
             member_receiver_type(infer_expression(expression.receiver, scope))
-        bind_member_arguments(expression.member, (), expression.arguments, has_receiver=expression.receiver is not None)
-        arguments = {name: infer_expression(argument, scope) for name, argument in expression.arguments.items()}
-        check_member_argument_types(expression.member, arguments)
+        bind_inline_member_arguments(
+            expression.receiver_type,
+            expression.member,
+            (),
+            expression.arguments,
+            has_receiver=expression.receiver is not None,
+            type_of=lambda argument: infer_expression(argument, scope),
+        )
         return expression.value_type
     if isinstance(expression, MemberAccess):
         member_receiver_type(infer_expression(expression.receiver, scope))
@@ -327,7 +374,7 @@ def load_expression(data: object) -> PythonExpression:
                 and isinstance(arguments, Mapping)
                 and all(isinstance(key, str) for key in arguments)
             ):
-                _member_spec(name)
+                _member_spec(receiver_type, name)
                 receiver = data['receiver']
                 return MemberCall(
                     receiver_type=receiver_type,
@@ -375,7 +422,7 @@ def evaluate_expression(expression: PythonExpression, scope: Mapping[str, object
             msg = 'inline arithmetic result is outside the supported numeric range.'
             raise GraphRuntimeError(msg) from exception
     if isinstance(expression, MemberCall):
-        spec = _member_spec(expression.member)
+        spec = _member_spec(expression.receiver_type, expression.member)
         prefix: tuple[object, ...] = ()
         if expression.receiver is not None:
             receiver = _member_value(
