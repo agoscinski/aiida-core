@@ -13,7 +13,13 @@ from __future__ import annotations
 import typing as t
 from dataclasses import dataclass
 
-from aiida.engine.processes.graphs.expressions import Literal, MemberAccess, MemberCall
+from aiida.engine.processes.graphs.expressions import (
+    ComparisonOperator,
+    Literal,
+    MemberAccess,
+    MemberCall,
+    UnaryOperator,
+)
 
 if t.TYPE_CHECKING:
     import ast
@@ -52,6 +58,25 @@ class PythonOperation:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PythonUnaryOperation:
+    """A unary sign whose operand may contain a declared process call."""
+
+    operator: UnaryOperator
+    operand: Expr
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonComparison:
+    """An eager comparison whose operands may contain declared process calls."""
+
+    operator: ComparisonOperator
+    left: Expr
+    right: Expr
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
 class InputBinding:
     """Supply an expression, a literal mapping, or an explicitly omitted input."""
 
@@ -78,7 +103,9 @@ class ProcessCallExpr:
 
 
 # These aliases classify the outer node; its operands can come from either family.
-PythonExpr: t.TypeAlias = Literal | PythonOperation | MemberCall['Expr'] | MemberAccess['Expr']
+PythonExpr: t.TypeAlias = (
+    Literal | PythonOperation | PythonUnaryOperation | PythonComparison | MemberCall['Expr'] | MemberAccess['Expr']
+)
 GraphExpr: t.TypeAlias = BindingReference | FieldSelection | ProcessCallExpr
 Expr: t.TypeAlias = PythonExpr | GraphExpr
 

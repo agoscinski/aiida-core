@@ -8,6 +8,17 @@ The graph runner evaluates these expressions without launching child processes.
 Module-level code and ``@task`` bodies still run as ordinary Python.
 For process calls, port declarations, and workflow control flow, see :ref:`topics:workflows:graphs`.
 
+Scalar operators
+----------------
+
+Arithmetic accepts plain integers and finite floats (or their corresponding AiiDA scalar nodes).
+True division returns a float; other numeric operators return an integer for two integers and a float if either operand is a float.
+``+`` also accepts two strings, or one integer and one boolean (producing an integer).
+``**``, ``<<`` and ``>>`` require integer operands and an exponent or shift amount between 0 and 1024, inclusive.
+Division by zero, non-finite numeric inputs or results, and out-of-range exponents or shift amounts fail at runtime.
+Ordering compares only numbers; equality accepts two numbers, two booleans, or two strings.
+Comparison results are native booleans, and arithmetic and comparison results can be restored from checkpoints without reevaluating their operands.
+
 Registered string methods
 -------------------------
 
