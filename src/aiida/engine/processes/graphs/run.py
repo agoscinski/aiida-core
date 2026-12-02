@@ -33,18 +33,19 @@ from aiida.engine.processes.graphs.inputs import _at, _drops_none_value, _place
 from aiida.engine.processes.graphs.ir import (
     BranchControl,
     Endpoint,
+    GraphCall,
     GraphIR,
     GraphStep,
     InlineEvaluation,
     LoopControl,
     OutputTree,
-    PortBackedStep,
-    ProcessTask,
-    SubgraphTask,
+    ProcessCall,
+    TaskCall,
     _input_ports_at,
     _require_version,
+    input_shapes_at,
 )
-from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape, shape_at
+from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape
 from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR, _runtime_value
 from aiida.orm import EnumData, GraphNode, Node, from_aiida_type, load_node, to_aiida_type
 from aiida.orm.nodes.data.bool import Bool
@@ -148,7 +149,7 @@ def _holds_member(task: BranchControl, condition: t.Any) -> bool:
     return actual is expected
 
 
-def _error_member(task: ProcessTask, node: Node) -> t.Any:
+def _error_member(task: TaskCall, node: Node) -> t.Any:
     """Return the declared member matching a failed process task's exit status."""
     for identifier in task.spec.error_enums:
         kind = get_object_loader().load_object(identifier)
@@ -164,7 +165,7 @@ class _Start:
     """A run to dispatch under an explicit provenance call-link name."""
 
     instance: str
-    task: PortBackedStep
+    task: ProcessCall | BranchControl | LoopControl
     inputs: dict[str, t.Any]
     body: GraphIR | None = None
     mutability: dict[str, BindingMutability] | None = None
@@ -172,12 +173,8 @@ class _Start:
 
 def _drops_none(step: GraphStep, path: str) -> bool:
     """Return whether a `None` value leaves an input unwired instead of failing validation."""
-    if isinstance(step, InlineEvaluation):
-        shape = shape_at(step.input_shape, path)
-        return shape is not None and _drops_none_value(shape)
-    assert isinstance(step, PortBackedStep)
-    ports = _input_ports_at(step, path)
-    return bool(ports) and all(_drops_none_value(port) for port in ports)
+    contracts = _input_ports_at(step, path) if isinstance(step, ProcessCall) else input_shapes_at(step, path)
+    return bool(contracts) and all(_drops_none_value(contract) for contract in contracts)
 
 
 @dataclass
@@ -189,7 +186,7 @@ class _Step:
     def begin(
         self,
         instance: str,
-        task: PortBackedStep,
+        task: ProcessCall | BranchControl | LoopControl,
         inputs: dict[str, t.Any],
         body: GraphIR | None = None,
         *,
@@ -271,7 +268,7 @@ class GraphRun:
         if node.is_finished_ok:
             return True
         task = self.graph.task(name)
-        if not isinstance(task, ProcessTask) or not task.spec.exit_codes or not node.is_failed:
+        if not isinstance(task, TaskCall) or not task.spec.exit_codes or not node.is_failed:
             return False
         if 'error' not in node.outputs:
             return bool(task.spec.error_enums) and node.exit_status in {
@@ -300,7 +297,7 @@ class GraphRun:
         success arms are not missing outputs.
         """
         task = self.graph.task(name)
-        if not isinstance(task, ProcessTask) or not task.spec.declared_outputs.fields:
+        if not isinstance(task, TaskCall) or not task.spec.declared_outputs.fields:
             return []
         if self._is_mapped_failure(name):
             return []
@@ -309,7 +306,7 @@ class GraphRun:
     def mistyped_outputs(self, name: str) -> list[str]:
         """Return a message per declared output the latest instance of a finished task produced with another type."""
         task = self.graph.task(name)
-        if not isinstance(task, ProcessTask) or not task.spec.declared_outputs.fields:
+        if not isinstance(task, TaskCall) or not task.spec.declared_outputs.fields:
             return []
         return _mistyped_declared_outputs(task.spec.declared_outputs, self._produced_by(name))
 
@@ -362,7 +359,7 @@ class GraphRun:
 
     def _step_output_mutability(self, name: str) -> BindingMutability:
         task = self.graph.task(name)
-        if isinstance(task, ProcessTask):
+        if isinstance(task, TaskCall):
             return process_output_mutability(task)
         if isinstance(task, InlineEvaluation):
             _, mutability = self._bindings_for(task)
@@ -439,11 +436,11 @@ class GraphRun:
         elif isinstance(task, InlineEvaluation):
             self._evaluate_expression(task, inputs)
         else:
-            assert isinstance(task, PortBackedStep)
+            assert isinstance(task, ProcessCall)
             for ports in task.input_ports():
                 check_write_permissions(ports, mutability, name, values=inputs)
             self.instances[name] = [name]
-            step.begin(name, task, inputs, task.body if isinstance(task, SubgraphTask) else None)
+            step.begin(name, task, inputs, task.body if isinstance(task, GraphCall) else None)
 
     def _evaluate_expression(self, step: InlineEvaluation, inputs: dict[str, t.Any]) -> None:
         """Evaluate inline without dispatching a process or storing an output node."""
@@ -590,10 +587,9 @@ class GraphRun:
         """
         node = self._produced_by(name)
         task = self.graph.task(name)
-        assert isinstance(task, PortBackedStep)
         outputs = node.outputs
-        values = {key: outputs[key] for key in task.output_ports() if key in outputs}
-        if isinstance(task, ProcessTask) and 'error' not in values and self._is_mapped_failure(name):
+        values = {key: outputs[key] for key, _ in task.output_shape.fields if key in outputs}
+        if isinstance(task, TaskCall) and 'error' not in values and self._is_mapped_failure(name):
             values['error'] = _error_member(task, node)
         return _at_or_none(values, path)
 

@@ -32,25 +32,26 @@ from aiida.engine.processes.graphs.expressions import (
     load_expression,
 )
 from aiida.engine.processes.graphs.inputs import _port_for_shape, _shape_from_port
-from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape, Shape, dump_shape, load_shape
+from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape, Shape, dump_shape, load_shape, shape_at
 from aiida.engine.processes.ports import InputPort, OutputPort, PortNamespace, _infer_node_types
 from aiida.engine.processes.process import Process
 from aiida.orm.nodes.data.data import Data
 
 __all__ = (
-    'BodyTask',
     'BranchControl',
     'Dependency',
     'Endpoint',
+    'GraphCall',
     'GraphIR',
     'GraphStep',
     'InlineEvaluation',
     'LoopControl',
     'OutputTree',
-    'PortBackedStep',
+    'ProcessCall',
     'ProcessTask',
     'Route',
     'SubgraphTask',
+    'TaskCall',
     'TaskIR',
 )
 
@@ -76,16 +77,6 @@ def _port_at(ports: PortNamespace, path: str) -> InputPort | OutputPort | PortNa
             return None
         port = port[segment]
     return port
-
-
-def _ancestry_required(ports: PortNamespace, path: str) -> bool:
-    """Return whether every namespace enclosing a declared path is required."""
-    port: t.Any = ports
-    for segment in path.split('.')[:-1]:
-        port = port[segment]
-        if not port.required:
-            return False
-    return True
 
 
 def _reject_dynamic_inputs(ports: PortNamespace) -> None:
@@ -193,21 +184,32 @@ def _static_outputs(process_class: type[Process], declared: NamespaceShape) -> P
     return ports
 
 
-def _input_ports_at(task: GraphStep, path: str) -> list[t.Any]:
-    """Return the declared ports one step path resolves to.
-
-    A branch condition is a synthetic port wired outside either side's declared inputs, so it
-    resolves to nothing here. A loop condition instead names loop state declared by the body
-    namespace, and resolves through it like any other input.
-    """
-    if not isinstance(task, PortBackedStep) or (isinstance(task, BranchControl) and path == task.condition_port):
+def _input_ports_at(step: GraphStep, path: str) -> list[InputPort | PortNamespace]:
+    """Find input ports only on an explicit process call."""
+    if not isinstance(step, ProcessCall):
         return []
     try:
-        namespaces = task.input_ports()
+        namespaces = step.input_ports()
     except GraphTypeCheckError as exception:
-        msg = f'task `{task.name}` declares ports the spec cannot represent.'
+        msg = f'task `{step.name}` declares ports the spec cannot represent.'
         raise GraphTypeCheckError(msg) from exception
-    return [port for namespace in namespaces if (port := _port_at(namespace, path)) is not None]
+    return [
+        port for namespace in namespaces if isinstance(port := _port_at(namespace, path), (InputPort, PortNamespace))
+    ]
+
+
+def input_shapes_at(step: GraphStep, path: str) -> tuple[Shape, ...]:
+    """Find the native inputs of an evaluation or a control-flow region."""
+    inputs: tuple[NamespaceShape, ...]
+    if isinstance(step, InlineEvaluation):
+        inputs = (step.input_shape,)
+    elif isinstance(step, (BranchControl, LoopControl)):
+        inputs = step.input_shapes
+    else:
+        return ()
+    if not path:
+        return ()
+    return tuple(shape for namespace in inputs if (shape := shape_at(namespace, path)) is not None)
 
 
 @dataclass(frozen=True)
@@ -432,25 +434,6 @@ def _load_output_tree(data: Mapping[str, t.Any]) -> OutputTree:
     return Endpoint.from_dict(data)
 
 
-def _output_required(origin: InputPort | OutputPort) -> bool:
-    """Return whether a regrouped output leaf always holds a stored node.
-
-    Outputs regroup existing nodes instead of creating data. A leaf stays
-    required only when its source must hold a node: a required contract whose
-    types exclude `None`. Anything else may resolve to no node and stays out
-    of the required contract, so the emission simply omits it.
-    """
-    if not origin.required:
-        return False
-    types = origin.valid_type
-    if types is None:
-        # An unrestricted input accepts `None`; a required process output always holds a node.
-        return isinstance(origin, OutputPort)
-    if isinstance(types, type):
-        return types is not type(None)
-    return type(None) not in types
-
-
 def _with_error_arm(ports: PortNamespace) -> PortNamespace:
     """Return a copy of ``ports`` with a synthetic `error` arm for declared failures."""
     from aiida.orm import EnumData
@@ -589,6 +572,11 @@ class GraphStep(abc.ABC):
         """Return the step kind."""
         return self.KIND
 
+    @property
+    @abc.abstractmethod
+    def output_shape(self) -> NamespaceShape:
+        """Describe the named results available to graph wiring."""
+
     def to_dict(self) -> dict[str, t.Any]:
         """Return the step without its kind-specific declaration."""
         return {'name': self.name, 'kind': self.kind, 'inputs': deepcopy(self.inputs)}
@@ -600,7 +588,7 @@ class GraphStep(abc.ABC):
             common = {'name': data['name'], 'inputs': data.get('inputs', {})}
             kind = data.get('kind')
             if kind == 'process':
-                return ProcessTask(spec=TaskIR.from_dict(data['spec']), **common)
+                return TaskCall(spec=TaskIR.from_dict(data['spec']), **common)
             if kind == 'expression':
                 input_shape = load_shape(data['input_shape'])
                 if not isinstance(input_shape, NamespaceShape):
@@ -614,7 +602,7 @@ class GraphStep(abc.ABC):
                 if body is None:
                     msg = 'malformed graph task declaration; missing body.'
                     raise GraphTypeCheckError(msg)
-                return SubgraphTask(body=body, **common)
+                return GraphCall(body=body, **common)
             if kind == 'branch':
                 if body is None:
                     msg = 'malformed graph task declaration; missing body.'
@@ -645,69 +633,68 @@ class GraphStep(abc.ABC):
         raise GraphTypeCheckError(msg)
 
 
-class PortBackedStep(GraphStep):
-    """A step whose inputs and outputs are backed by process ports."""
+class ProcessCall(GraphStep):
+    """An explicit call across a process boundary."""
 
     @abc.abstractmethod
     def input_ports(self) -> tuple[PortNamespace, ...]:
-        """Return the contracts accepted by the process or control-flow body."""
+        """Return the declared process inputs."""
 
     @abc.abstractmethod
     def output_ports(self) -> PortNamespace:
-        """Return the outputs produced by the process or control-flow body."""
+        """Return the declared process outputs."""
+
+    @property
+    @override
+    def output_shape(self) -> NamespaceShape:
+        """Describe results available from the declared process outputs."""
+        shape = _shape_from_port(self.output_ports())
+        assert isinstance(shape, NamespaceShape)
+        return shape
 
 
 @dataclass(frozen=True, kw_only=True)
-class BodyTask(PortBackedStep):
-    """A graph step whose executor is a nested graph template.
+class GraphCall(ProcessCall):
+    """A graph dispatched once as a child process."""
 
-    Closed dispatch in `GraphStep.from_dict` only rebuilds the known kinds;
-    subclassing alone does not register a new one. Never instantiated directly.
-    """
-
+    KIND: t.ClassVar[_StepKind] = 'graph'
     body: GraphIR
-
-    def __post_init__(self) -> None:
-        """Reject direct instantiation with a loud ``TypeError``."""
-        if type(self) is BodyTask:
-            msg = 'BodyTask is abstract; subclass it and set KIND.'
-            raise TypeError(msg)
 
     @override
     def input_ports(self) -> tuple[PortNamespace, ...]:
-        """Return the input contracts of the nested template."""
+        """Return the called graph's process inputs."""
         return (self.body.build_input_namespace(),)
 
     @override
     def output_ports(self) -> PortNamespace:
-        """Return the output contracts of the nested template."""
+        """Return the called graph's process outputs."""
         return self.body.build_output_namespace()
+
+    @property
+    @override
+    def output_shape(self) -> NamespaceShape:
+        """Describe the results of the called graph."""
+        return self.body.output_shape
 
     @override
     def to_dict(self) -> dict[str, t.Any]:
-        """Return the step with its nested template."""
+        """Return the call with the nested template."""
         return {**super().to_dict(), 'body': self.body.to_dict()}
 
 
 @dataclass(frozen=True, kw_only=True)
-class SubgraphTask(BodyTask):
-    """A nested graph dispatched once as a child process."""
-
-    KIND: t.ClassVar[_StepKind] = 'graph'
-
-
-@dataclass(frozen=True, kw_only=True)
-class BranchControl(BodyTask):
+class BranchControl(GraphStep):
     """A condition dispatching exactly one of two nested templates.
 
-    ``condition_port`` is a synthetic port wired outside either side's declared inputs, so it
-    never appears in their declared inputs. ``condition_test`` records how the condition
+    The stored ``condition_port`` key names a scheduler binding, not an input of either arm.
+    ``condition_test`` records how the condition
     selects a side: truthiness, a presence test against `None`, or an identity
     test against one declared error member, named by ``condition_member`` as an
     enum identifier and member name pair.
     """
 
     KIND: t.ClassVar[_StepKind] = 'branch'
+    body: GraphIR
     condition_port: str = _CONDITION_PORT
     otherwise: GraphIR
     condition_test: t.Literal['truthy', 'is_none', 'is_not_none', 'is_member', 'is_not_member'] = 'truthy'
@@ -727,25 +714,23 @@ class BranchControl(BodyTask):
         """Return the branch bodies, taken side first."""
         return self.body, self.otherwise
 
-    @override
-    def input_ports(self) -> tuple[PortNamespace, ...]:
-        """Return the input contracts of each side template."""
-        return tuple(branch.build_input_namespace() for branch in self.branches)
+    @property
+    def input_shapes(self) -> tuple[NamespaceShape, ...]:
+        """Describe the bindings consumed by either arm, excluding the condition."""
+        return tuple(branch.input_shape for branch in self.branches)
 
+    @property
     @override
-    def output_ports(self) -> PortNamespace:
-        """Return the output contracts of the taken side, representative of both.
-
-        Validation requires both sides to agree on output names and types, so
-        either side describes the branch outputs; the taken side is used.
-        """
-        return self.body.build_output_namespace()
+    def output_shape(self) -> NamespaceShape:
+        """Describe the merged bindings; both arms must agree on their contract."""
+        return self.body.output_shape
 
     @override
     def to_dict(self) -> dict[str, t.Any]:
         """Return the step with both side templates and the condition port."""
         return {
             **super().to_dict(),
+            'body': self.body.to_dict(),
             'condition_port': self.condition_port,
             'condition_test': self.condition_test,
             'condition_member': list(self.condition_member) if self.condition_member is not None else None,
@@ -754,22 +739,38 @@ class BranchControl(BodyTask):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LoopControl(BodyTask):
-    """A condition iterating one nested template with numbered child runs.
+class LoopControl(GraphStep):
+    """Reevaluate a condition and carry bindings between body iterations.
 
-    ``condition_port`` names loop state, not a synthetic port: it must be declared in the body
-    inputs (the routed initial state) and returned in the body outputs (the updated check).
-    It shares the serialized ``condition_port`` key with branches; renaming it would break
-    the stored declaration schema.
+    The stored ``condition_port`` key names the condition binding, not a process port.
+    It must be available initially and updated by the body.
     """
 
     KIND: t.ClassVar[_StepKind] = 'loop'
+    body: GraphIR
     condition_port: str = _CONDITION_PORT
     max_iterations: int = 1000
 
+    @property
+    def input_shapes(self) -> tuple[NamespaceShape, ...]:
+        """Describe the initial bindings captured by the loop body."""
+        return (self.body.input_shape,)
+
+    @property
+    @override
+    def output_shape(self) -> NamespaceShape:
+        """Describe the bindings available once iteration stops."""
+        return self.body.output_shape
+
     @override
     def to_dict(self) -> dict[str, t.Any]:
-        return {**super().to_dict(), 'condition_port': self.condition_port, 'max_iterations': self.max_iterations}
+        """Return the region and its iteration rule."""
+        return {
+            **super().to_dict(),
+            'body': self.body.to_dict(),
+            'condition_port': self.condition_port,
+            'max_iterations': self.max_iterations,
+        }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -790,6 +791,7 @@ class InlineEvaluation(GraphStep):
         return infer_expression(self.expression, self.input_shape)
 
     @property
+    @override
     def output_shape(self) -> NamespaceShape:
         """Return the native value produced under the ``result`` slot."""
         return NamespaceShape(fields=(('result', self.result_shape),))
@@ -805,7 +807,7 @@ class InlineEvaluation(GraphStep):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProcessTask(PortBackedStep):
+class TaskCall(ProcessCall):
     """A decorated task function dispatched as one child process."""
 
     KIND: t.ClassVar[_StepKind] = 'process'
@@ -829,6 +831,20 @@ class ProcessTask(PortBackedStep):
 
 OutputTree: t.TypeAlias = 'Endpoint | dict[str, OutputTree]'
 """A leaf endpoint or a nested mapping of those regrouping existing nodes."""
+
+
+# Retain the former names for callers of the IR module.
+ProcessTask = TaskCall
+SubgraphTask = GraphCall
+
+
+def _output_port(name: str, shape: Shape) -> OutputPort | PortNamespace:
+    if isinstance(shape, LeafShape):
+        return OutputPort(name, valid_type=shape.types, required=shape.required)
+    namespace = PortNamespace(name, required=shape.required)
+    for key, child in shape.fields:
+        namespace[key] = _output_port(key, child)
+    return namespace
 
 
 @dataclass(frozen=True)
@@ -884,79 +900,55 @@ class GraphIR:
 
     @property
     def result_shape(self) -> Shape:
-        """Return the result port contracts, or the whole outputs namespace."""
-        namespace = self.build_output_namespace()
-        selected = namespace[self.result_port] if self.result_port else namespace
-        assert isinstance(selected, (InputPort, OutputPort, PortNamespace))
-        return _shape_from_port(selected)
+        """Return the single result contract or the whole result namespace."""
+        shape = self.output_shape
+        return shape.select(self.result_port) if self.result_port else shape
+
+    @property
+    def output_shape(self) -> NamespaceShape:
+        """Describe the bindings exposed by this graph without constructing process ports."""
+        return NamespaceShape(
+            fields=tuple((name, self._output_binding(tree, name)) for name, tree in self.outputs.items())
+        )
 
     def build_output_namespace(self) -> PortNamespace:
-        """Return the nested outputs with their stored types.
-
-        Outputs regroup existing nodes instead of creating data; every leaf keeps
-        the stored node its task or graph input already holds.
-        """
-        namespace = PortNamespace('outputs')
-        for name, source in self.outputs.items():
-            namespace[name] = self._build_output_port(name, source, path=name)
+        """Adapt the graph's stored output bindings to the process boundary."""
+        namespace = _output_port('outputs', self.output_shape)
+        assert isinstance(namespace, PortNamespace)
         return namespace
 
-    def _build_output_port(self, name: str, source: OutputTree, path: str) -> OutputPort | PortNamespace:
-        """Return one output leaf or namespace, preserving the stored node types.
-
-        Outputs regroup their source nodes instead of creating data, so a leaf
-        whose source accepts `None` or stays unwired is optional downstream.
-        """
+    def _output_binding(self, source: OutputTree, path: str) -> Shape:
         if isinstance(source, dict):
-            nested = PortNamespace(name)
-            for field, child in source.items():
-                nested[field] = self._build_output_port(field, child, path=f'{path}.{field}')
-            return nested
+            return NamespaceShape(
+                fields=tuple((name, self._output_binding(child, f'{path}.{name}')) for name, child in source.items())
+            )
+        step = None
         if source.task is None:
-            ports = self.build_input_namespace()
+            namespace = self.input_shape
         else:
             try:
-                task = self.task(source.task)
+                step = self.task(source.task)
             except KeyError as exception:
                 msg = f'graph output `{path}` refers to unknown task `{source.task}`.'
                 raise GraphTypeCheckError(msg) from exception
-            if isinstance(task, InlineEvaluation):
-                if source.port != 'result':
-                    msg = f'graph output `{path}` must reference a declared leaf.'
-                    raise GraphTypeCheckError(msg)
-                shape = task.result_shape
-                if not shape.types or not all(issubclass(kind, Data) or kind is type(None) for kind in shape.types):
-                    msg = f'graph output `{path}` cannot return a plain inline value; return a stored node from a task.'
-                    raise GraphTypeCheckError(msg)
-                top = path.split('.', maxsplit=1)[0]
-                return OutputPort(
-                    name,
-                    valid_type=self._output_types(top, shape),
-                    required=shape.required and type(None) not in shape.types,
-                )
-            assert isinstance(task, PortBackedStep)
-            ports = task.output_ports()
-        origin = _port_at(ports, source.port)
-        if origin is None or isinstance(origin, PortNamespace):
+            namespace = step.output_shape
+        origin = shape_at(namespace, source.port)
+        if not isinstance(origin, LeafShape):
             msg = f'graph output `{path}` must reference a declared leaf.'
             raise GraphTypeCheckError(msg)
+        types = origin.types
+        if isinstance(step, InlineEvaluation) and (
+            not types or not all(issubclass(kind, Data) or kind is type(None) for kind in types)
+        ):
+            msg = f'graph output `{path}` cannot return a plain inline value; return a stored node from a task.'
+            raise GraphTypeCheckError(msg)
+        required = origin.required and (step is not None if types is None else type(None) not in types)
         top = path.split('.', maxsplit=1)[0]
-        valid_type = self._output_types(top, origin) or (Data,)
-        # A required leaf under an optional namespace, such as a `Result` success, may be absent with it.
-        required = _output_required(origin) and _ancestry_required(ports, source.port)
-        return OutputPort(name, valid_type=valid_type, required=required)
-
-    def _output_types(self, name: str, origin: InputPort | OutputPort | LeafShape) -> tuple[type, ...] | type | None:
-        """Return the stored types of a graph output, normalizing runtime declarations."""
-        hint = self.output_typehints.get(name)
-        if hint:
-            return tuple(kind for declared in hint for kind in _infer_node_types(declared))
-        if isinstance(origin, InputPort):
-            kinds = origin.valid_type or ()
-            if isinstance(kinds, type):
-                kinds = (kinds,)
-            return tuple(kind for declared in kinds for kind in _infer_node_types(declared))
-        return origin.types if isinstance(origin, LeafShape) else origin.valid_type
+        if hint := self.output_typehints.get(top):
+            types = tuple(kind for declared in hint for kind in _infer_node_types(declared))
+        elif step is None:
+            types = tuple(kind for declared in types or () for kind in _infer_node_types(declared))
+        return LeafShape(types=types or (Data,), required=required)
 
     def predecessors(self, name: str) -> set[str]:
         """Return the tasks one step directly depends on."""

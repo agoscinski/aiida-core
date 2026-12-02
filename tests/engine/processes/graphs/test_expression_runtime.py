@@ -8,15 +8,23 @@
 ###########################################################################
 """Runtime contracts for inline expression steps."""
 
+import ast
 import json
 
 import pytest
 
 from aiida import orm
-from aiida.common.exceptions import GraphTypeCheckError
+from aiida.common.exceptions import GraphRuntimeError, GraphTypeCheckError
 from aiida.engine import _checkpoint_pickle
 from aiida.engine.launch import run_get_node
-from aiida.engine.processes.graphs.expressions import Literal, Reference, load_expression
+from aiida.engine.processes.graphs import lowering, source_ir
+from aiida.engine.processes.graphs.expressions import (
+    BinaryOperation,
+    BinaryOperator,
+    Literal,
+    Reference,
+    load_expression,
+)
 from aiida.engine.processes.graphs.ir import (
     Dependency,
     Endpoint,
@@ -25,14 +33,90 @@ from aiida.engine.processes.graphs.ir import (
     ProcessTask,
     Route,
 )
+from aiida.engine.processes.graphs.lowering import GraphHandle
 from aiida.engine.processes.graphs.process import GraphProcess
 from aiida.engine.processes.graphs.run import GraphRun
 from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape
 from aiida.engine.processes.persistence import CheckpointPayload
-from tests.engine.processes.graphs.programs import tasks
+from tests.engine.processes.graphs.programs import expressions, tasks
 from tests.engine.processes.graphs.programs.mutability import expand
 
 pytestmark = pytest.mark.presto
+
+
+def test_bind_assignment_keeps_mixed_expression_tree() -> None:
+    """Binding preserves calls as operands, before allocating any step names or wiring."""
+    definition = expressions.mixed_expression._definition
+    state = lowering._LoweringState(definition, stack=(definition.key,))
+    function = lowering._parse_function(definition)
+    lowering._declare_graph_inputs(state, function)
+    statement = next(node for node in function.body if isinstance(node, ast.Assign))
+
+    assignment = lowering._bind_assignment(state, statement, rebind=False)
+
+    assert assignment.targets == ('computed',)
+    assert isinstance(assignment.value, source_ir.PythonOperation)
+    assert assignment.value.shape.types == (int,)
+    assert isinstance(assignment.value.right, source_ir.PythonOperation)
+    call = assignment.value.right.right
+    assert isinstance(call, source_ir.ProcessCallExpression)
+    assert call.name == 'add'
+    assert call.arguments == (
+        source_ir.InputBinding(
+            path='x', value=source_ir.BindingReference(name='value', shape=state.names['value'].shape)
+        ),
+        source_ir.InputBinding(path='y', value=Literal(value=2)),
+    )
+    assert not state.tasks
+    assert not state.dependencies
+    assert not state.used
+    assert not any(state.inputs.values())
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(
+    ('declaration', 'expected', 'processes', 'evaluations'),
+    [
+        (expressions.arithmetic_expression, 7, 1, 1),
+        (expressions.mixed_expression, 20, 3, 2),
+        (expressions.generic_expression, 9, 2, 1),
+    ],
+)
+def test_lower_and_evaluate_nested_expressions(
+    declaration: GraphHandle[..., int], expected: int, processes: int, evaluations: int
+) -> None:
+    """Materialize process calls once and keep nested Python operations in the same tree."""
+    template = declaration.build()
+    inline = [step for step in template.tasks if isinstance(step, InlineEvaluation)]
+    assert len(inline) == evaluations
+    assert all(isinstance(step.expression, BinaryOperation) for step in inline)
+    if declaration is expressions.mixed_expression:
+        assert isinstance(inline[0].expression.right, BinaryOperation)
+    assert GraphIR.from_dict(json.loads(json.dumps(template.to_dict()))) == template
+    given = {} if declaration is expressions.arithmetic_expression else {'value': 4}
+    outputs, node = run_get_node(declaration, **given)
+    assert node.is_finished_ok
+    assert outputs['result'].value == expected
+    assert len(node.called) == processes
+
+
+def test_evaluation_checks_finite_results() -> None:
+    """A finite input can still overflow during inline evaluation."""
+    step = InlineEvaluation(
+        name='product',
+        expression=BinaryOperation(
+            operation=BinaryOperator.MULTIPLY, left=Literal(value=1e300), right=Literal(value=1e300)
+        ),
+    )
+    template = GraphIR(tasks=(step,), inputs={}, outputs={}, input_shape=NamespaceShape())
+    with pytest.raises(GraphRuntimeError, match='requires finite int or float'):
+        GraphRun(template, given={}).step()
+
+
+def test_lowering_cannot_return_plain_evaluation() -> None:
+    """A computed Python value is not a provenance node the graph can return."""
+    with pytest.raises(GraphTypeCheckError, match='cannot return a plain inline value'):
+        expressions.plain_output.build()
 
 
 def _alias_graph() -> GraphIR:

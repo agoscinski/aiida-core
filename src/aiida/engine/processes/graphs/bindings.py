@@ -22,13 +22,13 @@ from aiida.engine.processes.graphs.expressions import PythonExpression
 from aiida.engine.processes.graphs.ir import (
     BranchControl,
     Endpoint,
+    GraphCall,
     GraphIR,
     GraphStep,
     InlineEvaluation,
     LoopControl,
     OutputTree,
-    ProcessTask,
-    SubgraphTask,
+    TaskCall,
 )
 from aiida.engine.processes.ports import InputPort, PortNamespace
 from aiida.orm import CalculationNode
@@ -93,11 +93,11 @@ def expression_mutability(expression: PythonExpression, inputs: BindingMutabilit
     """Return the write permission of an evaluated expression leaf."""
     from typing_extensions import assert_never
 
-    from aiida.engine.processes.graphs.expressions import Literal, Reference
+    from aiida.engine.processes.graphs.expressions import BinaryOperation, Literal, Reference
 
     if isinstance(expression, Reference):
         return select_mutability(inputs, expression.path)
-    if isinstance(expression, Literal):
+    if isinstance(expression, (BinaryOperation, Literal)):
         return True
     assert_never(expression)
 
@@ -127,7 +127,7 @@ def check_write_permissions(
             raise GraphTypeCheckError(msg)
 
 
-def process_output_mutability(task: ProcessTask) -> bool:
+def process_output_mutability(task: TaskCall) -> bool:
     """Calculation outputs are fresh sources; workflow outputs are references."""
     return issubclass(task.spec.process_class._node_class, CalculationNode)
 
@@ -174,14 +174,14 @@ class _StaticBindings:
         return self.results[name]
 
     def _step_outputs(self, task: GraphStep, inputs: dict[str, BindingMutability]) -> BindingMutability:
-        if isinstance(task, (ProcessTask, SubgraphTask)):
+        if isinstance(task, (TaskCall, GraphCall)):
             for ports in task.input_ports():
                 check_write_permissions(ports, inputs, task.name)
-        if isinstance(task, ProcessTask):
+        if isinstance(task, TaskCall):
             return process_output_mutability(task)
         if isinstance(task, InlineEvaluation):
             return {'result': expression_mutability(task.expression, inputs)}
-        if isinstance(task, SubgraphTask):
+        if isinstance(task, GraphCall):
             return _StaticBindings(task.body, declared_input_mutability(task.body.build_input_namespace())).outputs()
         if isinstance(task, BranchControl):
             return _merge(*(_StaticBindings(arm, inputs).outputs() for arm in task.branches))
