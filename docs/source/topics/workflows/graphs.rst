@@ -173,6 +173,23 @@ When the call site executes, it runs the task as a child process of the graph.
 A work chain keeps its own outline and child processes, so it appears in the provenance as a workflow nested under the graph.
 Task and graph names become link labels in the provenance graph, so they must consist of alphanumerics and underscores and must not start or end with an underscore.
 
+Naming call sites
+^^^^^^^^^^^^^^^^^
+
+Inside a graph body, use ``target.alias('name')(...)`` to name a task or subgraph call site explicitly.
+Apply ``.alias()`` to the declaration **before** invoking it, not to the result of a call:
+
+.. code:: python
+
+    @graph
+    def named_add(x: int) -> int:
+        first = add.alias('initial_sum')(x=x, y=1)
+        return add.alias('final_sum')(x=first, y=2)
+
+The name must be a literal, valid link label and must not collide with another step in the same graph body.
+It names the child process's call link and, for a ``CalcJob``, the entry in ``task_metadata``.
+The modifier creates no step of its own and does not change the call's inputs or outputs.
+
 Calculation job options
 ^^^^^^^^^^^^^^^^^^^^^^^
 

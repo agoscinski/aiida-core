@@ -320,6 +320,19 @@ def test_supported_graph_syntax_executes(
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')
+def test_call_site_aliases_become_provenance_labels() -> None:
+    """The names on task and subgraph call sites survive runtime dispatch."""
+    spec = _roundtrip(call_programs.named_calls)
+    outputs, node = run_get_node(GraphProcess, **GraphProcess._launch_inputs(spec, {'x': 3}))
+    assert node.is_finished_ok
+    assert outputs['result'].value == 7
+    assert set(node.base.links.get_outgoing(link_type=LinkType.CALL).all_link_labels()) == {
+        'prepare_sum',
+        'finish_sum',
+    }
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
 def test_orm_typed_inputs_arrive_as_nodes() -> None:
     outputs, node = run_get_node(ports.orm_passthrough, value=Int(4))
     assert node.is_finished_ok

@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import UnionType
 
-from typing_extensions import is_typeddict
+from typing_extensions import Self, is_typeddict
 
 from aiida.common.exceptions import GraphError, GraphTypeCheckError, GraphValidationError
 from aiida.common.extendeddicts import AttributesFrozendict
@@ -373,7 +373,21 @@ class TaskProcess(FunctionProcessBase):
         super()._out_result(stored)
 
 
-class FunctionTaskHandle(t.Generic[P, R]):
+class CallSiteModifiers:
+    """Graph-source methods that configure a declared callable before invocation."""
+
+    def alias(self, name: str) -> Self:
+        """Name a call site when used as ``target.alias(name)(...)`` in a graph.
+
+        :param name: The unique name of the call site in its graph body.
+        :return: The declaration with its call-site name configured.
+        :raises GraphError: If called outside graph source.
+        """
+        msg = f'`alias({name!r})` is only available in a `@graph` body.'
+        raise GraphError(msg)
+
+
+class FunctionTaskHandle(CallSiteModifiers, t.Generic[P, R]):
     """A callable process function carrying its graph declaration."""
 
     is_process_function: t.ClassVar[bool] = True
@@ -452,7 +466,7 @@ class FunctionTaskHandle(t.Generic[P, R]):
         return self._function.recreate_from(*args, **kwargs)
 
 
-class CalcJobTaskHandle:
+class CalcJobTaskHandle(CallSiteModifiers):
     """A `CalcJob` subclass carrying its graph declaration, launched with metadata for each call site."""
 
     is_process_function: t.ClassVar[bool] = False
@@ -509,7 +523,7 @@ class CalcJobTaskHandle:
         return self._process_class.spec()
 
 
-class WorkChainTaskHandle:
+class WorkChainTaskHandle(CallSiteModifiers):
     """A `WorkChain` subclass carrying its graph declaration, wired on graph inputs only."""
 
     is_process_function: t.ClassVar[bool] = False

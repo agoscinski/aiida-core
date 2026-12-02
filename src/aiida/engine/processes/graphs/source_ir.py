@@ -75,6 +75,7 @@ class ProcessCallExpression:
     target: TaskIR | GraphIR
     arguments: tuple[InputBinding | After, ...]
     value_type: ValueType
+    alias_source: ast.AST | None = None
 
 
 Expression: t.TypeAlias = (

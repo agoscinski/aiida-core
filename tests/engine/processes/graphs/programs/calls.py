@@ -112,6 +112,50 @@ def nested(x: int, y: int) -> int:
 
 
 @graph
+def named_calls(x: int) -> int:
+    """Name a module-qualified task call and a subgraph call before invocation."""
+    first = tasks.add.alias('prepare_sum')(x, 2)
+    return chain.alias(name='finish_sum')(x=first, y=1)
+
+
+@graph
+def named_nested_call(x: int) -> int:
+    """Reserve a name before the inner task picks a generated name."""
+    return add.alias('add')(x=add(x=x, y=1), y=2)
+
+
+@graph
+def duplicate_call_alias(x: int) -> int:
+    """Reject the second use of an explicit name in the same graph body."""
+    first = add.alias('same')(x=x, y=1)
+    return add.alias('same')(x=first, y=2)
+
+
+@graph
+def invalid_call_alias(x: int) -> int:
+    """Reject aliases that cannot be provenance link labels."""
+    return add.alias('not-a-label')(x=x, y=1)
+
+
+@graph
+def missing_call_alias_name(x: int) -> int:
+    """Require the registered alias argument."""
+    return add.alias()(x=x, y=1)
+
+
+@graph
+def mistyped_call_alias_name(x: int) -> int:
+    """Reject a literal of the wrong type for the alias argument."""
+    return add.alias(42)(x=x, y=1)
+
+
+@graph
+def dynamic_call_alias(x: int, name: str) -> int:
+    """Do not let a runtime input name a call site."""
+    return add.alias(name)(x=x, y=1)
+
+
+@graph
 def nested_multiply_add(x: int, y: int, z: int) -> int:
     """Nest the multiply-add graph once."""
     intermediate = multiply_add(x=x, y=y, z=z)

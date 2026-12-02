@@ -155,6 +155,36 @@ def test_task_alias_does_not_collide_with_generated_name() -> None:
     assert len(calls.collision.build().tasks) == 3
 
 
+def test_call_site_aliases_survive_serialization() -> None:
+    """Aliases name the calls and their wiring, without adding an IR step."""
+    spec = calls.named_calls.build()
+    assert spec.task_names == ('prepare_sum', 'finish_sum')
+    assert spec.dependencies == (Dependency('prepare_sum', 'finish_sum', 'result', 'x'),)
+    assert spec.inputs == {'x': (('prepare_sum', 'x'),)}
+    assert GraphIR.from_dict(json.loads(json.dumps(spec.to_dict()))) == spec
+
+
+def test_explicit_name_is_reserved_before_nested_call() -> None:
+    spec = calls.named_nested_call.build()
+    assert spec.task_names == ('add_2', 'add')
+    assert spec.dependencies == (Dependency('add_2', 'add', 'result', 'x'),)
+
+
+@pytest.mark.parametrize(
+    ('declaration', 'message'),
+    [
+        (calls.duplicate_call_alias, "call-site name 'same' is already in use"),
+        (calls.invalid_call_alias, "invalid call-site name 'not-a-label'"),
+        (calls.missing_call_alias_name, 'invalid arguments for callable member `alias`: missing a required argument'),
+        (calls.mistyped_call_alias_name, r'argument `name` requires non-nullable `str`'),
+        (calls.dynamic_call_alias, r'argument `name` requires a literal `str`'),
+    ],
+)
+def test_invalid_call_site_alias(declaration: GraphHandle, message: str) -> None:
+    with pytest.raises(GraphLanguageError, match=message):
+        declaration.build()
+
+
 def test_parameter_defaults_fill_missing_inputs() -> None:
     """Literal parameter defaults apply without passing the input."""
     spec = parameters.default_parameter.build()

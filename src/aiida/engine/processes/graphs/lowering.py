@@ -39,6 +39,7 @@ from aiida.engine.processes.graphs.expressions import (
     Literal,
     MemberAccess,
     MemberCall,
+    MemberSignature,
     PythonExpression,
     Reference,
     Scalar,
@@ -91,6 +92,7 @@ from aiida.engine.processes.graphs.source_ir import (
 )
 from aiida.engine.processes.graphs.tasks import (
     CalcJobTaskHandle,
+    CallSiteModifiers,
     FunctionTaskHandle,
     PortDeclaration,
     WorkChainTaskHandle,
@@ -137,7 +139,7 @@ _VALUE_REJECTIONS: dict[tuple[type[ast.expr], ...], str] = {
 }
 
 
-class GraphHandle(t.Generic[P, R]):
+class GraphHandle(CallSiteModifiers, t.Generic[P, R]):
     """An importable source declaration that builds without executing its body."""
 
     def __init__(self, function: Callable[P, R]) -> None:
@@ -270,6 +272,7 @@ class _CallTarget:
 
     name: str
     handle: _ProcessHandle
+    alias_source: ast.AST | None = None
 
 
 _Value: t.TypeAlias = _Reference | Scalar
@@ -289,6 +292,7 @@ class _LoweringState:
     input_shapes: dict[str, Shape] = field(default_factory=dict)
     names: dict[str, _Reference] = field(default_factory=dict)
     used: Counter[str] = field(default_factory=Counter)
+    step_names: set[str] = field(default_factory=set)
 
     @property
     def key(self) -> str:
@@ -1322,6 +1326,8 @@ def _split_dotted(expression: ast.Attribute) -> tuple[str, list[str]] | None:
 def _bind_callable(state: _LoweringState, expression: ast.expr) -> _CallTarget:
     """Resolve a callable declaration independently of its invocation."""
     namespace = state.definition.function.__globals__
+    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute):
+        return _bind_callable_member(state, expression, expression.func)
     if isinstance(expression, ast.Name):
         base = expression.id
         parts: list[str] = []
@@ -1383,16 +1389,20 @@ def _resolve_dotted(state: _LoweringState, *, expression: ast.expr, base: str, p
     return target, dotted
 
 
-def _claim_name(state: _LoweringState, name: str) -> str:
-    """Return a step name unused in this graph body."""
-    state.used[name] += 1
-    count = state.used[name]
-    taken: set[str] = {step.name for step in state.tasks}
+def _claim_name(state: _LoweringState, name: str, *, alias_source: ast.AST | None = None) -> str:
+    """Reserve a step name before emitting any of its dependencies."""
+    if alias_source is not None:
+        if name in state.step_names:
+            _reject(state, node=alias_source, reason=f'call-site name {name!r} is already in use')
+        state.step_names.add(name)
+        return name
+    count = state.used[name] + 1
     instance = name if count == 1 else f'{name}_{count}'
-    while instance in taken:
+    while instance in state.step_names:
         count += 1
         instance = f'{name}_{count}'
     state.used[name] = count
+    state.step_names.add(instance)
     return instance
 
 
@@ -1466,13 +1476,17 @@ def _bind_process_expression(state: _LoweringState, source: ast.Call) -> Process
         assert isinstance(target, TaskIR)
         target = _solved_spec(handle, values, spec=target, result_port=target.result_port)
     return ProcessCallExpression(
-        name=name, target=target, arguments=arguments, value_type=value_type_of(target.result_shape)
+        name=name,
+        target=target,
+        arguments=arguments,
+        value_type=value_type_of(target.result_shape),
+        alias_source=callable_target.alias_source,
     )
 
 
 def _place_process_expression(state: _LoweringState, call: ProcessCallExpression) -> _Reference:
     """Emit a call and the dependencies on its already bound arguments."""
-    instance = _claim_name(state, name=call.name)
+    instance = _claim_name(state, name=call.name, alias_source=call.alias_source)
     given: dict[str, t.Any] = {}
     for argument in call.arguments:
         if isinstance(argument, After):
@@ -1833,6 +1847,57 @@ def _bind_member_call(
     except GraphTypeCheckError as exception:
         _reject(state, node=source, reason=str(exception))
     return MemberCall(receiver_type=receiver_type, member=member, receiver=receiver, arguments=arguments)
+
+
+def _apply_call_site_alias(
+    state: _LoweringState, receiver: _CallTarget, source: ast.Call, arguments: Mapping[str, Expression]
+) -> _CallTarget:
+    if receiver.alias_source is not None:
+        _reject(state, node=source, reason='a call site can only have one alias')
+    argument = arguments['name']
+    assert isinstance(argument, Literal) and isinstance(argument.value, str)
+    try:
+        validate_link_label(argument.value)
+    except ValueError as exception:
+        _reject(state, node=source, reason=f'invalid call-site name {argument.value!r}: {exception}')
+    return replace(receiver, name=argument.value, alias_source=source)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CallableMember:
+    signature: MemberSignature
+    apply: Callable[[_LoweringState, _CallTarget, ast.Call, Mapping[str, Expression]], _CallTarget]
+
+
+_CALLABLE_MEMBERS: t.Final[Mapping[str, _CallableMember]] = {
+    'alias': _CallableMember(
+        signature=MemberSignature.from_callable(
+            CallSiteModifiers.alias,
+            parameter_types={'name': str},
+            omit_receiver=True,
+            literal_parameters=frozenset({'name'}),
+        ),
+        apply=_apply_call_site_alias,
+    ),
+}
+
+
+def _bind_callable_member(state: _LoweringState, source: ast.Call, member: ast.Attribute) -> _CallTarget:
+    """Apply a registered build-time member to a resolved callable, not a wire."""
+    receiver = _bind_callable(state, member.value)
+    if (spec := _CALLABLE_MEMBERS.get(member.attr)) is None:
+        _reject(state, node=member, reason=f'callable member {member.attr!r} is not supported')
+    positional, keywords = _bind_member_operands(state, source)
+    try:
+        arguments = spec.signature.bind(
+            f'callable member `{member.attr}`',
+            positional,
+            keywords,
+            type_of=lambda argument: _operand_type(state, argument),
+        )
+    except GraphTypeCheckError as exception:
+        _reject(state, node=source, reason=str(exception))
+    return spec.apply(state, receiver, source, arguments)
 
 
 def _bind_member_operands(state: _LoweringState, source: ast.Call) -> tuple[list[Expression], dict[str, Expression]]:
