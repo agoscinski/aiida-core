@@ -13,7 +13,7 @@ from __future__ import annotations
 import typing as t
 from dataclasses import dataclass
 
-from aiida.engine.processes.graphs.expressions import Literal, MemberCall
+from aiida.engine.processes.graphs.expressions import Literal, MemberAccess, MemberCall
 
 if t.TYPE_CHECKING:
     import ast
@@ -78,7 +78,7 @@ class ProcessCallExpr:
 
 
 # These aliases classify the outer node; its operands can come from either family.
-PythonExpr: t.TypeAlias = Literal | PythonOperation | MemberCall['Expr']
+PythonExpr: t.TypeAlias = Literal | PythonOperation | MemberCall['Expr'] | MemberAccess['Expr']
 GraphExpr: t.TypeAlias = BindingReference | FieldSelection | ProcessCallExpr
 Expr: t.TypeAlias = PythonExpr | GraphExpr
 
