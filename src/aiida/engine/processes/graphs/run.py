@@ -22,26 +22,30 @@ from aiida.engine.processes.graphs.bindings import (
     BindingMutability,
     check_write_permissions,
     declared_input_mutability,
+    expression_mutability,
     output_mutability,
     process_output_mutability,
     select_mutability,
     set_binding_mutability,
 )
+from aiida.engine.processes.graphs.expressions import evaluate_expression
 from aiida.engine.processes.graphs.inputs import _at, _drops_none_value, _place
 from aiida.engine.processes.graphs.ir import (
     BranchControl,
     Endpoint,
     GraphIR,
-    GraphTask,
+    GraphStep,
+    InlineEvaluation,
     LoopControl,
     OutputTree,
+    PortBackedStep,
     ProcessTask,
     SubgraphTask,
     _input_ports_at,
     _require_version,
 )
-from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape
-from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR
+from aiida.engine.processes.graphs.shapes import LeafShape, NamespaceShape, shape_at
+from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR, _runtime_value
 from aiida.orm import EnumData, GraphNode, Node, from_aiida_type, load_node, to_aiida_type
 from aiida.orm.nodes.data.bool import Bool
 
@@ -160,15 +164,19 @@ class _Start:
     """A run to dispatch under an explicit provenance call-link name."""
 
     instance: str
-    task: GraphTask
+    task: PortBackedStep
     inputs: dict[str, t.Any]
     body: GraphIR | None = None
     mutability: dict[str, BindingMutability] | None = None
 
 
-def _drops_none(task: GraphTask, path: str) -> bool:
+def _drops_none(step: GraphStep, path: str) -> bool:
     """Return whether a `None` value leaves an input unwired instead of failing validation."""
-    ports = _input_ports_at(task, path)
+    if isinstance(step, InlineEvaluation):
+        shape = shape_at(step.input_shape, path)
+        return shape is not None and _drops_none_value(shape)
+    assert isinstance(step, PortBackedStep)
+    ports = _input_ports_at(step, path)
     return bool(ports) and all(_drops_none_value(port) for port in ports)
 
 
@@ -181,7 +189,7 @@ class _Step:
     def begin(
         self,
         instance: str,
-        task: GraphTask,
+        task: PortBackedStep,
         inputs: dict[str, t.Any],
         body: GraphIR | None = None,
         *,
@@ -356,6 +364,9 @@ class GraphRun:
         task = self.graph.task(name)
         if isinstance(task, ProcessTask):
             return process_output_mutability(task)
+        if isinstance(task, InlineEvaluation):
+            _, mutability = self._bindings_for(task)
+            return {'result': expression_mutability(task.expression, mutability)}
         if name in self.passed:
             _, mutability = self._bindings_for(task)
             return mutability
@@ -425,11 +436,25 @@ class GraphRun:
             self._begin_branch(task, inputs, mutability, step)
         elif isinstance(task, LoopControl):
             self._begin_loop(task, inputs, mutability, step)
+        elif isinstance(task, InlineEvaluation):
+            self._evaluate_expression(task, inputs)
         else:
+            assert isinstance(task, PortBackedStep)
             for ports in task.input_ports():
                 check_write_permissions(ports, mutability, name, values=inputs)
             self.instances[name] = [name]
             step.begin(name, task, inputs, task.body if isinstance(task, SubgraphTask) else None)
+
+    def _evaluate_expression(self, step: InlineEvaluation, inputs: dict[str, t.Any]) -> None:
+        """Evaluate inline without dispatching a process or storing an output node."""
+        shape = step.result_shape
+        value = _runtime_value(shape.types, evaluate_expression(step.expression, inputs))
+        if shape.types is not None and not isinstance(value, shape.types) and (value is not None or shape.required):
+            expected = ', '.join(kind.__name__ for kind in shape.types)
+            msg = f'expression step `{step.name}` expected {expected}, got {type(value).__name__}.'
+            raise GraphRuntimeError(msg)
+        self.instances[step.name] = [step.name]
+        self.passed[step.name] = {'result': value}
 
     def _begin_branch(
         self, task: BranchControl, inputs: dict[str, t.Any], mutability: dict[str, BindingMutability], step: _Step
@@ -515,7 +540,7 @@ class GraphRun:
             mutability=mutability,
         )
 
-    def _bindings_for(self, task: GraphTask) -> tuple[dict[str, t.Any], dict[str, BindingMutability]]:
+    def _bindings_for(self, task: GraphStep) -> tuple[dict[str, t.Any], dict[str, BindingMutability]]:
         """Wire values and their permissions into the declared task inputs."""
 
         # Namespace dictionaries are mutable during wiring; never mutate the saved declaration.
@@ -565,6 +590,7 @@ class GraphRun:
         """
         node = self._produced_by(name)
         task = self.graph.task(name)
+        assert isinstance(task, PortBackedStep)
         outputs = node.outputs
         values = {key: outputs[key] for key in task.output_ports() if key in outputs}
         if isinstance(task, ProcessTask) and 'error' not in values and self._is_mapped_failure(name):

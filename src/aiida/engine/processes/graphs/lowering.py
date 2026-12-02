@@ -217,6 +217,15 @@ class _Reference:
     shape: Shape
 
 
+@dataclass(frozen=True, kw_only=True)
+class _ProcessExpression:
+    """A source call resolved to a declared process or graph, before placement."""
+
+    source: ast.Call
+    name: str
+    target: FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle
+
+
 _CapturedValue: t.TypeAlias = '_Reference | int | float | str | bool | dict[str, _CapturedValue] | None'
 _ReferenceTree: t.TypeAlias = '_Reference | dict[str, _ReferenceTree]'
 
@@ -648,25 +657,16 @@ def _lower_assignment(state: _LoweringState, statement: ast.stmt, *, rebind: boo
                 + 'assign each result a new name instead of reusing one'
             )
             _reject(state, node=statement, reason=msg)
-    if not isinstance(statement.value, ast.Call):
-        ref = _lower_alias(state, statement)
-    else:
-        ref = _lower_call(state, expression=statement.value)
-    for name in names:
-        state.names[name] = ref
-    return names[0]
-
-
-def _lower_alias(state: _LoweringState, statement: ast.Assign) -> _Reference:
-    """Lower a non-call assignment to its wire, rejecting plain values."""
-    reference = _lower_value(state, statement.value)
+    reference = _lower_value(state, statement.value, allow_call=isinstance(statement.value, ast.Call))
     if not isinstance(reference, _Reference):
         msg = (
             'only calls are recorded as work; plain values would run without leaving a trace; '
             + 'each line must call a task or graph instead'
         )
         _reject(state, node=statement.value, reason=msg)
-    return reference
+    for name in names:
+        state.names[name] = reference
+    return names[0]
 
 
 def _lower_unpack(state: _LoweringState, statement: ast.Assign, *, rebind: bool = False) -> None:
@@ -686,7 +686,8 @@ def _lower_unpack(state: _LoweringState, statement: ast.Assign, *, rebind: bool 
             + 'each line must call a task or graph instead'
         )
         _reject(state, node=statement.value, reason=msg)
-    ref: _Reference = _lower_call(state, expression=statement.value)
+    ref = _lower_value(state, statement.value, allow_call=True)
+    assert isinstance(ref, _Reference)
     if not isinstance(ref.shape, NamespaceShape):
         if len(names) == 1:
             state.names[names[0]] = ref
@@ -1422,13 +1423,15 @@ def _solved_spec(
     return replace(spec, declared_outputs=narrowed)
 
 
-def _lower_call(state: _LoweringState, expression: ast.expr) -> _Reference:
-    """Place a task or graph call with wired graph inputs."""
-    name: str = _call_target_name(state, expression=expression)
-    assert isinstance(expression, ast.Call)
-    target: FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle = (
-        _registered_target(state, expression=expression, name=name)
-    )
+def _resolve_process_expression(state: _LoweringState, source: ast.Call) -> _ProcessExpression:
+    """Resolve a call target without placing a graph step."""
+    name = _call_target_name(state, expression=source)
+    return _ProcessExpression(source=source, name=name, target=_registered_target(state, expression=source, name=name))
+
+
+def _place_process_expression(state: _LoweringState, call: _ProcessExpression) -> _Reference:
+    """Wire a resolved process expression and expose the placement's result."""
+    expression, name, target = call.source, call.name, call.target
     instance: str = _claim_name(state, name=name)
     if isinstance(target, GraphHandle):
         body: GraphIR = _lower_graph(target, stack=state.stack)
@@ -1705,7 +1708,7 @@ def _lower_value(
 ) -> _Reference | int | float | str | bool | None:
     """Lower a value expression to a reference or literal."""
     if allow_call and isinstance(expression, ast.Call):
-        return _lower_call(state, expression=expression)
+        return _place_process_expression(state, _resolve_process_expression(state, expression))
     if isinstance(expression, ast.Name):
         if expression.id not in state.names:
             msg = (

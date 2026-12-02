@@ -15,7 +15,7 @@ import math
 import operator
 import typing as t
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from aiida.common.exceptions import GraphLanguageError, GraphTypeCheckError
 from aiida.common.loaders import get_object_loader
@@ -70,6 +70,20 @@ class NamespaceShape(_ValueShape):
 
 
 Shape: t.TypeAlias = LeafShape | NamespaceShape
+
+
+def shape_at(scope: NamespaceShape, path: str) -> Shape | None:
+    """Find a declared value or namespace, accounting for optional ancestors."""
+    shape: Shape = scope
+    for segment in path.split('.') if path else ():
+        if not isinstance(shape, NamespaceShape):
+            return None
+        try:
+            child = shape.select(segment)
+        except KeyError:
+            return None
+        shape = child if shape.required or not child.required else replace(child, required=False)
+    return shape
 
 
 def _is_type_var(annotation: object) -> bool:
