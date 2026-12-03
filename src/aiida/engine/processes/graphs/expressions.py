@@ -299,19 +299,30 @@ class _MemberSpec:
         return inspect.signature(self.implementation)
 
 
+def _int_to_bytes(
+    value: int, /, length: int = 1, byteorder: t.Literal['little', 'big'] = 'big', *, signed: bool = False
+) -> bytes:
+    # Python 3.10 requires length and byteorder; graph expressions use the same defaults on every version.
+    return value.to_bytes(length, byteorder, signed=signed)
+
+
+def _int_from_bytes(bytes: bytes, byteorder: t.Literal['little', 'big'] = 'big', *, signed: bool = False) -> int:
+    return int.from_bytes(bytes, byteorder, signed=signed)
+
+
 _INT_MEMBERS = {
     'as_integer_ratio': _MemberSpec(implementation=int.as_integer_ratio, result_type=tuple),
     'bit_count': _MemberSpec(implementation=int.bit_count, result_type=int),
     'bit_length': _MemberSpec(implementation=int.bit_length, result_type=int),
     'conjugate': _MemberSpec(implementation=int.conjugate, result_type=int),
     'from_bytes': _MemberSpec(
-        implementation=int.from_bytes,
+        implementation=_int_from_bytes,
         result_type=int,
         parameter_types={'bytes': bytes, 'byteorder': str, 'signed': bool},
         on_type=True,
     ),
     'to_bytes': _MemberSpec(
-        implementation=int.to_bytes,
+        implementation=_int_to_bytes,
         result_type=bytes,
         parameter_types={'length': int, 'byteorder': str, 'signed': bool},
     ),
