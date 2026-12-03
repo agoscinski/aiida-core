@@ -1082,9 +1082,9 @@ def test_output_declarations_rejected(declaration: t.Any, match: str) -> None:
 @pytest.mark.usefixtures('aiida_profile_clean')
 def test_typevar_inputs_expanded() -> None:
     """A constrained type variable declares the union of its constraints."""
-    from aiida.engine.processes.graphs.shapes import shape_for_annotation
+    from aiida.engine.processes.graphs.port_declarations import declaration_for_annotation
 
-    shape = shape_for_annotation(t.TypeVar('T', int, float))
+    shape = declaration_for_annotation(t.TypeVar('T', int, float))
     assert getattr(shape, 'types', None) == (int, float)
 
 
@@ -1102,10 +1102,10 @@ def test_typevar_output_expanded() -> None:
 @pytest.mark.usefixtures('aiida_profile_clean')
 def test_nested_typevar_rejected() -> None:
     """A type variable inside a generic annotation is rejected."""
-    from aiida.engine.processes.graphs.shapes import shape_for_annotation
+    from aiida.engine.processes.graphs.port_declarations import declaration_for_annotation
 
     with pytest.raises(GraphTypeCheckError, match='not nested generics'):
-        shape_for_annotation(list[t.TypeVar('T')])
+        declaration_for_annotation(list[t.TypeVar('T')])
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')
@@ -1239,7 +1239,7 @@ def test_standard_metadata_options_pass_through() -> None:
 def test_calcjob_handle_registers_static_leaf_outputs() -> None:
     """`CalcJob` registration exposes non-metadata inputs only, with static leaf outputs."""
     spec = calcjobs.add_calc.spec()
-    assert 'metadata' not in [name for name, _ in calcjobs.add_calc._task_spec.input_shape.fields]
+    assert 'metadata' not in [name for name, _ in calcjobs.add_calc._task_spec.input_declaration.fields]
     assert not spec.outputs.dynamic
     assert set(spec.outputs) == {'sum', 'remote_folder', 'remote_stash', 'retrieved'}
 
@@ -1272,7 +1272,7 @@ def test_workchain_task_chains_values() -> None:
 def test_workchain_handle_registers_static_leaf_outputs() -> None:
     """`WorkChain` registration exposes non-metadata inputs only, with static leaf outputs."""
     spec = workchains.add_chain.spec()
-    assert 'metadata' not in {name for name, _ in workchains.add_chain._task_spec.input_shape.fields}
+    assert 'metadata' not in {name for name, _ in workchains.add_chain._task_spec.input_declaration.fields}
     assert not spec.outputs.dynamic
     assert set(spec.outputs) == {'result'}
 
