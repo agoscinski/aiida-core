@@ -22,7 +22,7 @@ The compiler lowers each call site to a graph step.
 Branches and loops also become graph steps, but they are not call sites.
 
 In the call to ``expand``, ``structure`` is the input port and ``prepared`` refers to the output of ``prepare``.
-The binding is what lets the compiler wire the two ports together without running either task.
+The binding lets the compiler connect the two ports without running either task.
 To **wire a step input**, the compiler records a ``Dependency`` with source and destination ports.
 The source is either ``Source.GRAPH_INPUT`` for an input of the enclosing graph or the name of another step for one of its outputs, as in the example above.
 Only the latter makes the destination wait for a producing step.
