@@ -6,7 +6,7 @@
 # For further information on the license, see the LICENSE.txt file        #
 # For further information please visit http://www.aiida.net               #
 ###########################################################################
-"""Native value contracts for graph references, independent of process ports."""
+"""Native value types and separate declarations for process boundaries."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import math
 import operator
 import typing as t
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from aiida.common.exceptions import GraphLanguageError, GraphTypeCheckError
 from aiida.common.loaders import get_object_loader
@@ -39,8 +39,33 @@ __all__ = (
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ValueShape:
-    """Requiredness, documentation and defaults shared by graph value contracts."""
+class LeafType:
+    """The types of one present value, independent of any input or output port."""
+
+    types: tuple[type, ...] | None = None
+    element: ValueType | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class NamespaceType:
+    """The value types of the named fields of a namespace."""
+
+    fields: tuple[tuple[str, ValueType], ...] = ()
+
+    def select(self, name: str) -> ValueType:
+        """Return the type of a declared field."""
+        for field_name, value_type in self.fields:
+            if name == field_name:
+                return value_type
+        raise KeyError(name)
+
+
+ValueType: t.TypeAlias = LeafType | NamespaceType
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BoundaryShape:
+    """Requiredness, documentation and defaults of a declaration used to build ports."""
 
     required: bool = True
     help: str | None = None
@@ -48,15 +73,16 @@ class _ValueShape:
 
 
 @dataclass(frozen=True, kw_only=True)
-class LeafShape(_ValueShape):
-    """One value with optional valid types."""
+class LeafShape(_BoundaryShape):
+    """One value with optional valid types and an optional member contract."""
 
     types: tuple[type, ...] | None = None
+    element: Shape | None = None
     mutable: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
-class NamespaceShape(_ValueShape):
+class NamespaceShape(_BoundaryShape):
     """Fixed fields declared by a PortModel or a flat set of named output ports."""
 
     fields: tuple[tuple[str, Shape], ...] = ()
@@ -70,6 +96,77 @@ class NamespaceShape(_ValueShape):
 
 
 Shape: t.TypeAlias = LeafShape | NamespaceShape
+
+
+@t.overload
+def value_type_of(shape: LeafShape) -> LeafType: ...
+
+
+@t.overload
+def value_type_of(shape: NamespaceShape) -> NamespaceType: ...
+
+
+def value_type_of(shape: Shape) -> ValueType:
+    """Project a boundary declaration onto its value type without its port policies."""
+    if isinstance(shape, LeafShape):
+        return LeafType(
+            types=shape.types,
+            element=value_type_of(shape.element) if shape.element is not None else None,
+        )
+    return NamespaceType(fields=tuple((name, value_type_of(child)) for name, child in shape.fields))
+
+
+def required_shape(value_type: ValueType) -> Shape:
+    """Declare a value at a boundary that is guaranteed to supply it."""
+    if isinstance(value_type, LeafType):
+        return LeafShape(
+            types=value_type.types,
+            element=required_shape(value_type.element) if value_type.element is not None else None,
+        )
+    return NamespaceShape(fields=tuple((name, required_shape(child)) for name, child in value_type.fields))
+
+
+def value_type_at(scope: NamespaceType, path: str) -> ValueType | None:
+    """Find a value type at a dotted path without any notion of absence."""
+    value_type: ValueType = scope
+    for segment in path.split('.') if path else ():
+        if not isinstance(value_type, NamespaceType):
+            return None
+        try:
+            value_type = value_type.select(segment)
+        except KeyError:
+            return None
+    return value_type
+
+
+def input_guarantees_value(shape: Shape) -> bool:
+    """Return whether launch preparation supplies a value even if the caller omits it."""
+    return shape.required or shape.default is not UNSPECIFIED
+
+
+def input_field(namespace: NamespaceShape, name: str) -> Shape:
+    """Resolve an input field, whose default only applies when its namespace is present."""
+    child = namespace.select(name)
+    if input_guarantees_value(namespace):
+        return child
+    return replace(child, required=False, default=UNSPECIFIED)
+
+
+def shape_at(scope: NamespaceShape, path: str, *, use_input_defaults: bool = False) -> Shape | None:
+    """Find a declaration, accounting for ancestor presence and input defaults if applicable."""
+    shape: Shape = scope
+    for segment in path.split('.') if path else ():
+        if not isinstance(shape, NamespaceShape):
+            return None
+        try:
+            if use_input_defaults:
+                shape = input_field(shape, segment)
+            else:
+                child = shape.select(segment)
+                shape = child if shape.required or not child.required else replace(child, required=False)
+        except KeyError:
+            return None
+    return shape
 
 
 def _is_type_var(annotation: object) -> bool:
@@ -193,6 +290,44 @@ def _forwarded_shape(
     return _without_excluded(shape, exclude)
 
 
+def _element_shape(annotation: t.Any) -> Shape | None:
+    """Return the member contract of a `list[T]` or `dict[str, T]` declaration, if any."""
+    from aiida.orm.nodes.data.container import DataDict as _DataDict
+    from aiida.orm.nodes.data.container import DataList as _DataList
+
+    bare = _without_marks(annotation)
+    origin = t.get_origin(bare)
+    arguments = t.get_args(bare)
+    if origin is list and len(arguments) == 1:
+        return shape_for_annotation(arguments[0])
+    if origin is dict and len(arguments) == 2 and arguments[0] is str:
+        return shape_for_annotation(arguments[1])
+    if origin in (_DataList, _DataDict) and len(arguments) == 1:
+        return shape_for_annotation(arguments[0])
+    if origin is _DataDict and len(arguments) == 2 and arguments[0] is str:
+        # Tolerate a two-argument spelling; the container holds one member kind.
+        return shape_for_annotation(arguments[1])
+    return None
+
+
+def _container_types(annotation: t.Any) -> tuple[type, ...] | None:
+    """Return the container kind for typed collections, including `DataList`/`DataDict`."""
+    from aiida.orm.nodes.data.container import DataDict as _DataDict
+    from aiida.orm.nodes.data.container import DataList as _DataList
+
+    bare = _without_marks(annotation)
+    origin = t.get_origin(bare)
+    if origin is list:
+        return (list,)
+    if origin is dict:
+        return (dict,)
+    if origin is _DataList:
+        return (_DataList,)
+    if origin is _DataDict:
+        return (_DataDict,)
+    return None
+
+
 def shape_for_annotation(
     annotation: object,
     *,
@@ -219,8 +354,10 @@ def shape_for_annotation(
     annotation = _expanded_annotation(annotation)
     fields = _fields_of(annotation)
     if fields is None:
+        inferred = _infer_runtime_types(annotation) or _container_types(annotation)
         return LeafShape(
-            types=_infer_runtime_types(annotation) or None,
+            types=inferred or None,
+            element=_element_shape(annotation),
             required=required,
             default=default,
             help=resolved_help,
@@ -291,6 +428,8 @@ def dump_shape(shape: Shape, *, defaults: bool = True) -> dict[str, t.Any]:
         )
         if shape.mutable:
             result['mutable'] = True
+        if shape.element is not None:
+            result['element'] = dump_shape(shape.element, defaults=defaults)
     elif isinstance(shape, NamespaceShape):
         result.update(
             kind='namespace', fields={name: dump_shape(field, defaults=defaults) for name, field in shape.fields}
@@ -315,11 +454,13 @@ def load_shape(data: Mapping[str, t.Any]) -> Shape:
         if not isinstance(mutable, bool):
             msg = 'shape declarations require a boolean mutable flag.'
             raise GraphTypeCheckError(msg)
+        element_data = data.get('element')
         return LeafShape(
             mutable=mutable,
             types=None
             if types is None
             else tuple(type(None) if kind is None else get_object_loader().load_object(kind) for kind in types),
+            element=load_shape(element_data) if element_data is not None else None,
             required=required,
             help=help,
             default=default,

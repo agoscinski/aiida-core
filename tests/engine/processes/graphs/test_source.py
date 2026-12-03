@@ -188,7 +188,6 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(calls.recursive_call, 'Recursive graph call', id='recursive'),
         pytest.param(calls.missing_task_input, 'is missing required inputs', id='missing-input'),
         pytest.param(calls.unregistered_call, 'unregistered call', id='unregistered'),
-        pytest.param(calls.builtin_call, 'wrap it in a task', id='builtin'),
         pytest.param(calls.unknown_call, 'check the spelling', id='unknown'),
         pytest.param(calls.starred_call, 'list each input by name', id='starred'),
         pytest.param(calls.spread_missing, 'is missing required inputs', id='spread-missing'),
@@ -201,10 +200,8 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(calls.namespaced_unknown, 'unknown name', id='namespaced-unknown'),
         pytest.param(calls.namespaced_shadowed, 'both a wire and a declaration', id='namespaced-shadowed'),
         pytest.param(branches.namespaced_shadowed, 'both a wire and a declaration', id='namespaced-shadowed-branch'),
-        pytest.param(calls.list_argument, 'provide collections as graph inputs', id='list'),
-        pytest.param(expressions.arithmetic_expression, 'put this calculation in a task', id='expression'),
+        pytest.param(expressions.invalid_operand, 'requires non-nullable int or float', id='expression-type'),
         pytest.param(expressions.nonfinite_literal, 'inline numbers must be finite', id='nonfinite-literal'),
-        pytest.param(expressions.fstring_argument, 'build this text in a task', id='fstring'),
         pytest.param(assignments.reassigned_name, 'assign each result a new name', id='rebound'),
         pytest.param(assignments.input_reassignment, 'recorded once at launch', id='input-rebind'),
         pytest.param(assignments.unbound, 'is not known here', id='unbound'),
@@ -212,7 +209,7 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(assignments.augmented_assignment, 'move it into a task', id='aug-assign'),
         pytest.param(assignments.annotated_assignment, 'drop the annotation', id='ann-assign'),
         pytest.param(loops.fanout, 'for loops are not supported', id='fanout'),
-        pytest.param(loops.list_comprehension, 'write out one call per value', id='listcomp'),
+        pytest.param(loops.list_comprehension, 'speculatively dispatch a child process', id='listcomp'),
         pytest.param(loops.fresh_name_in_loop, 'before the loop instead', id='loop-fresh-name'),
         pytest.param(branches.loop_arm_two_names, 'exposes one wire', id='loop-arm-names'),
         pytest.param(parameters.variadic_parameters, 'list each input separately', id='variadic'),
@@ -220,7 +217,6 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(ports.literal_return, 'return a task output or graph input', id='literal'),
         pytest.param(ports.make_config, "unregistered call 'Configuration'", id='make-config'),
         pytest.param(ports.missing_final_return, 'end the graph with a return', id='missing-return'),
-        pytest.param(ports.subscript_load, 'pass the whole collection', id='subscript-load'),
         pytest.param(ports.nonfinite_dict_value, 'finite JSON', id='nonfinite-dict'),
         pytest.param(statements.nested_definition, 'move it into a task', id='nested-def'),
         pytest.param(statements.with_block, 'move it into a task', id='with'),
@@ -229,9 +225,8 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(statements.assert_statement, 'move it into a task', id='assert'),
         pytest.param(branches.early_return, 'only calls, branches, and loops belong here', id='early-return'),
         pytest.param(branches.match_statement, 'end the graph with a return', id='match'),
-        pytest.param(branches.boolean_condition, 'put this check in a task', id='boolop'),
-        pytest.param(branches.compare_condition, 'put this check in a task', id='compare'),
-        pytest.param(branches.inline_conditional, 'as if and else', id='ifexp'),
+        pytest.param(branches.boolean_condition, 'require non-nullable bool', id='boolop'),
+        pytest.param(branches.inline_conditional, 'deferred.*speculatively', id='ifexp'),
         pytest.param(branches.walrus_condition, 'on its own line', id='walrus'),
     ],
 )
@@ -241,29 +236,40 @@ def test_rejected_source_syntax_fails_during_build(declaration: GraphHandle, mes
         declaration.build()
 
 
-def test_nested_graph_builds_subgraph_task() -> None:
-    from aiida.engine.processes.graphs.ir import SubgraphTask
+def test_nested_graph_builds_process_call() -> None:
+    from aiida.engine.processes.graphs.ir import GraphCall, ProcessCall
 
     spec = calls.nested_multiply_add.build()
-    assert isinstance(spec.tasks[0], SubgraphTask)
-    assert spec.tasks[0].body.identifier == f'{calls.__name__}:multiply_add'
+    call = spec.tasks[0]
+    assert issubclass(GraphCall, ProcessCall)
+    assert isinstance(call, GraphCall)
+    assert call.body.identifier == f'{calls.__name__}:multiply_add'
 
 
-def test_branches_build_control_tasks() -> None:
-    from aiida.engine.processes.graphs.ir import BranchControl
+def test_branches_expose_region_bindings() -> None:
+    from aiida.engine.processes.graphs.ir import BranchControl, ProcessCall
 
     spec = branches.external_choice.build()
-    assert isinstance(spec.tasks[0], BranchControl)
-    assert set(spec.tasks[0].body.outputs) == {'result'}
-    assert set(spec.tasks[0].otherwise.outputs) == {'result'}
+    branch = spec.tasks[0]
+    assert isinstance(branch, BranchControl)
+    assert not isinstance(branch, ProcessCall)
+    assert not hasattr(branch, 'input_ports')
+    assert branch.input_shapes == (branch.body.input_shape, branch.otherwise.input_shape)
+    assert branch.output_shape == branch.body.output_shape == branch.otherwise.output_shape
+    assert set(branch.body.outputs) == {'result'}
+    assert GraphIR.from_dict(spec.to_dict()).to_dict() == spec.to_dict()
 
 
-def test_loops_build_control_tasks() -> None:
-    from aiida.engine.processes.graphs.ir import LoopControl
+def test_loops_expose_carried_bindings() -> None:
+    from aiida.engine.processes.graphs.ir import LoopControl, ProcessCall
 
     spec = loops.countdown.build()
-    assert isinstance(spec.tasks[0], LoopControl)
-    assert set(spec.tasks[0].body.outputs) == {'value', 'condition'}
+    loop = spec.tasks[0]
+    assert isinstance(loop, LoopControl)
+    assert not isinstance(loop, ProcessCall)
+    assert not hasattr(loop, 'output_ports')
+    assert loop.input_shapes == (loop.body.input_shape,)
+    assert {name for name, _ in loop.output_shape.fields} == {'value', 'condition'}
     called = loops.countdown_call.build()
     assert isinstance(called.tasks[1], LoopControl)
     assert set(called.tasks[1].body.outputs) == {'value', 'condition'}
