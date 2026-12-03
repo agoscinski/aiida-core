@@ -65,11 +65,11 @@ from aiida.engine.processes.graphs.source_ir import (
     After,
     Assignment,
     BindingReference,
-    Expression,
+    Expr,
     FieldSelection,
     InputBinding,
     Literal,
-    ProcessCallExpression,
+    ProcessCallExpr,
     Scalar,
 )
 from aiida.engine.processes.graphs.tasks import (
@@ -1396,7 +1396,7 @@ def _claim_name(state: _LoweringState, name: str) -> str:
     return instance
 
 
-def _expression_type(expression: Expression) -> ValueType:
+def _expression_type(expression: Expr) -> ValueType:
     if isinstance(expression, Literal):
         return LeafType(types=(type(expression.value),))
     return expression.value_type
@@ -1443,7 +1443,7 @@ def _solved_spec(
     return replace(spec, declared_outputs=narrowed)
 
 
-def _bind_process_expression(state: _LoweringState, source: ast.Call) -> ProcessCallExpression:
+def _bind_process_expression(state: _LoweringState, source: ast.Call) -> ProcessCallExpr:
     """Resolve a call and recursively bind its arguments without placing it."""
     name = _call_target_name(state, expression=source)
     handle = _registered_target(state, expression=source, name=name)
@@ -1465,12 +1465,10 @@ def _bind_process_expression(state: _LoweringState, source: ast.Call) -> Process
     if not isinstance(handle, GraphHandle):
         assert isinstance(target, TaskIR)
         target = _solved_spec(handle, values, spec=target, result_port=target.result_port)
-    return ProcessCallExpression(
-        name=name, target=target, arguments=arguments, value_type=value_type_of(target.result_shape)
-    )
+    return ProcessCallExpr(name=name, target=target, arguments=arguments, value_type=value_type_of(target.result_shape))
 
 
-def _place_process_expression(state: _LoweringState, call: ProcessCallExpression) -> _Reference:
+def _place_process_expression(state: _LoweringState, call: ProcessCallExpr) -> _Reference:
     """Emit a call and the dependencies on its already bound arguments."""
     instance = _claim_name(state, name=call.name)
     given: dict[str, t.Any] = {}
@@ -1702,13 +1700,13 @@ def _bind_input(
     yield InputBinding(path=path, value=_bind_expression(state, expression))
 
 
-def _emit_expression(state: _LoweringState, expression: Expression) -> _Value:
+def _emit_expression(state: _LoweringState, expression: Expr) -> _Value:
     """Emit only the scheduling boundaries the bound expression needs."""
     if isinstance(expression, Literal):
         return expression.value
     if isinstance(expression, BindingReference):
         return state.names[expression.name]
-    if isinstance(expression, ProcessCallExpression):
+    if isinstance(expression, ProcessCallExpr):
         return _place_process_expression(state, expression)
     parent = _emit_expression(state, expression.parent)
     assert isinstance(parent, _Reference) and isinstance(parent.shape, PortNamespaceDeclaration)
@@ -1720,7 +1718,7 @@ def _lower_value(state: _LoweringState, expression: ast.expr, *, allow_call: boo
     return _emit_expression(state, _bind_expression(state, expression, allow_call=allow_call))
 
 
-def _bind_expression(state: _LoweringState, expression: ast.expr, *, allow_call: bool = False) -> Expression:
+def _bind_expression(state: _LoweringState, expression: ast.expr, *, allow_call: bool = False) -> Expr:
     """Build a typed source expression without placing any steps in the enclosing graph."""
     if allow_call and isinstance(expression, ast.Call):
         return _bind_process_expression(state, expression)
@@ -1766,7 +1764,7 @@ def _unsupported_reason(expression: ast.expr) -> str:
     return 'put this calculation in a task instead'
 
 
-def _bind_field(state: _LoweringState, parent: ast.expr, attr: str, node: ast.AST, *, allow_call: bool) -> Expression:
+def _bind_field(state: _LoweringState, parent: ast.expr, attr: str, node: ast.AST, *, allow_call: bool) -> Expr:
     """Check a field against the source expression's contract before it is placed."""
     expression = _bind_expression(state, parent, allow_call=allow_call)
     if isinstance(expression, Literal):

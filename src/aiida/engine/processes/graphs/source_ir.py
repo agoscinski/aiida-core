@@ -32,7 +32,7 @@ class BindingReference:
 class FieldSelection:
     """Select a field without placing its producer yet."""
 
-    parent: Expression
+    parent: Expr
     field: str
     port: str
     value_type: ValueType
@@ -53,7 +53,7 @@ class InputBinding:
     """Supply an expression, a literal mapping, or an explicitly omitted input."""
 
     path: str
-    value: Expression | dict[str, object] | None
+    value: Expr | dict[str, object] | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -61,11 +61,11 @@ class After:
     """An ordering argument, distinct from a value that travels through a port."""
 
     source: ast.expr
-    predecessor: Expression
+    predecessor: Expr
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProcessCallExpression:
+class ProcessCallExpr:
     """A resolved call whose arguments may contain inline operations or other calls."""
 
     name: str
@@ -74,7 +74,7 @@ class ProcessCallExpression:
     value_type: ValueType
 
 
-Expression: t.TypeAlias = Literal | BindingReference | FieldSelection | ProcessCallExpression
+Expr: t.TypeAlias = Literal | BindingReference | FieldSelection | ProcessCallExpr
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,4 +82,4 @@ class Assignment:
     """Bind the result of one expression to names in the current block."""
 
     targets: tuple[str, ...]
-    value: Expression
+    value: Expr
