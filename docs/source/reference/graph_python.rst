@@ -18,6 +18,8 @@ True division returns a float; other numeric operators return an integer for two
 Division by zero, non-finite numeric inputs or results, and out-of-range exponents or shift amounts fail at runtime.
 Ordering compares only numbers; equality accepts two numbers, two booleans, or two strings.
 Comparison results are native booleans, and arithmetic and comparison results can be restored from checkpoints without reevaluating their operands.
+``is`` and ``is not`` also compare a present enum wire with a declared enum member; a stored ``EnumData`` is compared by enum identity and member name rather than node identity.
+The registered ``.value`` projection exposes the native value of a declared ``orm.Int``, ``orm.Float``, ``orm.Bool`` or ``orm.Str`` without enabling arbitrary node attributes.
 
 Short-circuit expressions
 -------------------------
@@ -36,6 +38,8 @@ Lists require integer indices and string-keyed mappings require string keys.
 Neither untyped collections nor nullable collection unions declare enough information to index their elements.
 List and string slices accept integer bounds and steps or ``None``; a list slice produces a new native list without changing the original.
 Missing keys, out-of-range indices and a zero slice step fail at execution.
+``in`` and ``not in`` support compatible scalar membership in typed lists, key membership in typed mappings, substring tests, and integer membership in ranges.
+Booleans do not compare equal to integers in membership tests.
 An inline display infers its member contract from its values.
 When passing a dict display directly to a fixed port namespace, the namespace syntax still applies.
 
