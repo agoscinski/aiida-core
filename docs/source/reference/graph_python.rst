@@ -19,6 +19,16 @@ Division by zero, non-finite numeric inputs or results, and out-of-range exponen
 Ordering compares only numbers; equality accepts two numbers, two booleans, or two strings.
 Comparison results are native booleans, and arithmetic and comparison results can be restored from checkpoints without reevaluating their operands.
 
+Short-circuit expressions
+-------------------------
+
+``not``, ``and`` and ``or`` accept non-nullable boolean operands and produce native booleans, not the original operands.
+The condition of a ternary must be boolean, and both arms must have the same non-nullable scalar type (integer, float, boolean, string or bytes).
+A ternary unwraps scalar nodes and produces a native value of that type.
+A comparison chain evaluates each operand at most once and stops at the first false comparison.
+Expressions that may be skipped cannot contain process calls; use a previously bound wire or a workflow branch instead.
+Skipped inline operations cannot fail because they are not evaluated, and live computed results are saved normally at checkpoints.
+
 Registered string methods
 -------------------------
 

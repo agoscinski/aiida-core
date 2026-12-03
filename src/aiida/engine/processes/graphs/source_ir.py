@@ -14,6 +14,7 @@ import typing as t
 from dataclasses import dataclass
 
 from aiida.engine.processes.graphs.expressions import (
+    BooleanOperator,
     ComparisonOperator,
     Literal,
     MemberAccess,
@@ -77,6 +78,43 @@ class PythonComparison:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PythonComparisonChain:
+    """Comparisons whose operands after the second are deferred."""
+
+    operations: tuple[ComparisonOperator, ...]
+    operands: tuple[Expr, ...]
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonNot:
+    """A boolean negation whose operand may contain a declared process call."""
+
+    operand: Expr
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonBoolean:
+    """A short-circuit boolean operation with a pure deferred right side."""
+
+    operator: BooleanOperator
+    left: Expr
+    right: Expr
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonConditional:
+    """A ternary with a possibly impure condition and pure deferred branches."""
+
+    condition: Expr
+    body: Expr
+    orelse: Expr
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
 class InputBinding:
     """Supply an expression, a literal mapping, or an explicitly omitted input."""
 
@@ -104,7 +142,16 @@ class ProcessCallExpr:
 
 # These aliases classify the outer node; its operands can come from either family.
 PythonExpr: t.TypeAlias = (
-    Literal | PythonOperation | PythonUnaryOperation | PythonComparison | MemberCall['Expr'] | MemberAccess['Expr']
+    Literal
+    | PythonOperation
+    | PythonUnaryOperation
+    | PythonComparison
+    | PythonComparisonChain
+    | PythonNot
+    | PythonBoolean
+    | PythonConditional
+    | MemberCall['Expr']
+    | MemberAccess['Expr']
 )
 GraphExpr: t.TypeAlias = BindingReference | FieldSelection | ProcessCallExpr
 Expr: t.TypeAlias = PythonExpr | GraphExpr
