@@ -7,6 +7,8 @@ Ports and bindings
 ------------------
 
 A **port** declares an input or output endpoint and its contract.
+The graph IR stores that contract as a ``PortDeclaration``: a ``LeafPortDeclaration`` for a single port, or a ``PortNamespaceDeclaration`` for a namespace of named ports.
+For example, ``GraphIR.input_declaration`` describes the graph's input namespace without storing a live process port.
 A **binding** records what supplies a value, such as a graph input or an earlier task output.
 
 .. code-block:: python
