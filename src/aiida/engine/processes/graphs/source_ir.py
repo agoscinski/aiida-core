@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from aiida.engine.processes.graphs.expressions import (
     BooleanOperator,
     ComparisonOperator,
+    FormatValue,
     Literal,
     MemberAccess,
     MemberCall,
@@ -150,6 +151,7 @@ PythonExpr: t.TypeAlias = (
     | PythonNot
     | PythonBoolean
     | PythonConditional
+    | FormatValue['Expr']
     | MemberCall['Expr']
     | MemberAccess['Expr']
 )
