@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 
 from aiida.common.exceptions import GraphRuntimeError, GraphTypeCheckError
 from aiida.engine.processes.graphs.expressions import ValueExpr
+from aiida.engine.processes.graphs.inline_operations import operation_spec
 from aiida.engine.processes.graphs.ir import (
     BranchControl,
     Endpoint,
@@ -91,6 +92,7 @@ def expression_mutability(expression: ValueExpr, inputs: BindingMutability) -> B
     from typing_extensions import assert_never
 
     from aiida.engine.processes.graphs.expressions import (
+        Application,
         BinaryOperation,
         BooleanOperation,
         Comparison,
@@ -107,6 +109,13 @@ def expression_mutability(expression: ValueExpr, inputs: BindingMutability) -> B
 
     if isinstance(expression, Reference):
         return select_mutability(inputs, expression.path)
+    if isinstance(expression, Application):
+        aliases = operation_spec(expression.name).aliases
+        if aliases == 'receiver':
+            return expression_mutability(expression.operands[0], inputs)
+        if aliases == 'all':
+            return all(expression_mutability(item, inputs) is True for item in expression.operands)
+        return True
     if isinstance(
         expression,
         (

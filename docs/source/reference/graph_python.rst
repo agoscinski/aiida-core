@@ -29,6 +29,22 @@ A comparison chain evaluates each operand at most once and stops at the first fa
 Expressions that may be skipped cannot contain process calls; use a previously bound wire or a workflow branch instead.
 Skipped inline operations cannot fail because they are not evaluated, and live computed results are saved normally at checkpoints.
 
+Typed collections and builtins
+------------------------------
+
+Lists require integer indices and string-keyed mappings require string keys.
+Neither untyped collections nor nullable collection unions declare enough information to index their elements.
+List and string slices accept integer bounds and steps or ``None``; a list slice produces a new native list without changing the original.
+Missing keys, out-of-range indices and a zero slice step fail at execution.
+An inline display infers its member contract from its values.
+When passing a dict display directly to a fixed port namespace, the namespace syntax still applies.
+
+Builtins bind against the resolved Python builtin; merely naming a user function ``len``, for example, does not register it.
+``len``, ``abs`` and ``sum`` each take one positional operand, and ``bytes(text, encoding)`` takes two.
+``sum`` starts with integer zero and requires finite numbers; the result can be an integer even for a float list if it is empty.
+``bytes`` permits only ``ascii``, ``utf-8`` and ``latin-1``, with strict encoding errors.
+Live native lists, dicts, and bytes use the same checkpoints as other inline results.
+
 Formatting
 ----------
 

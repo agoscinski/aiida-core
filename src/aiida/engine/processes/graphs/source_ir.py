@@ -116,6 +116,15 @@ class PythonConditional:
 
 
 @dataclass(frozen=True, kw_only=True)
+class BoundApplication:
+    """An eager registered operation with a checked result type."""
+
+    name: str
+    operands: tuple[Expr, ...]
+    value_type: LeafType
+
+
+@dataclass(frozen=True, kw_only=True)
 class InputBinding:
     """Supply an expression, a literal mapping, or an explicitly omitted input."""
 
@@ -151,6 +160,7 @@ PythonExpr: t.TypeAlias = (
     | PythonNot
     | PythonBoolean
     | PythonConditional
+    | BoundApplication
     | FormatValue['Expr']
     | MemberCall['Expr']
     | MemberAccess['Expr']
