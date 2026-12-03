@@ -45,6 +45,17 @@ Builtins bind against the resolved Python builtin; merely naming a user function
 ``bytes`` permits only ``ascii``, ``utf-8`` and ``latin-1``, with strict encoding errors.
 Live native lists, dicts, and bytes use the same checkpoints as other inline results.
 
+Comprehensions
+--------------
+
+List and dict comprehensions support one synchronous iteration clause and any number of boolean filters.
+The target is a local name; a typed mapping's registered ``items()`` supplies two local names in a pair.
+Typed mappings iterate over their string keys by default, and ``range`` takes one to three integer arguments.
+Sources are limited to 100,000 entries per comprehension.
+Bodies and filters can use previously computed wires but cannot contain process calls.
+The runner evaluates only entries passing the filters, producing a new native list or dict.
+An items snapshot can be bound to a name and restored from a checkpoint; it is not a live view or a port type.
+
 Formatting
 ----------
 
