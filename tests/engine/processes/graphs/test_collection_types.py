@@ -74,6 +74,12 @@ def test_unsupported_generic_annotations_are_rejected(annotation: object) -> Non
         declaration_for_annotation(annotation)
 
 
+def test_annotated_wrapper_does_not_hide_unsupported_generics() -> None:
+    annotation = list[t.Annotated[t.Sequence[int], 'metadata']]
+    with pytest.raises(GraphTypeCheckError, match=r'Unsupported graph annotation `typing\.Sequence\[int\]`'):
+        declaration_for_annotation(annotation)
+
+
 def test_nullable_collections_keep_member_types() -> None:
     nullable = LeafPortDeclaration(types=(list, type(None)), element=LeafPortDeclaration(types=(int,)))
     assert declaration_for_annotation(list[int] | None) == nullable

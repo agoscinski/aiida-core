@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from aiida.common.exceptions import GraphLanguageError, GraphTypeCheckError
 from aiida.common.loaders import get_object_loader
 from aiida.engine.processes.generic.ports import UNSPECIFIED
-from aiida.engine.processes.port_model import _fields_of, _namespace_value, _port_field, _without_marks
+from aiida.engine.processes.port_model import _fields_of, _namespace_value, _port_field, _unwrap_annotated
 from aiida.engine.processes.ports import _infer_node_types, _infer_runtime_types, _is_union
 from aiida.orm.nodes.data.container import DataDict, DataList
 from aiida.orm.nodes.data.data import Data
@@ -222,7 +222,7 @@ def _is_type_var(annotation: object) -> bool:
 
 def _contains_typevar(annotation: t.Any) -> bool:
     """Return whether a `TypeVar` hides inside a generic annotation."""
-    return any(_is_type_var(arg) or _contains_typevar(arg) for arg in t.get_args(_without_marks(annotation)))
+    return any(_is_type_var(arg) or _contains_typevar(arg) for arg in t.get_args(_unwrap_annotated(annotation)))
 
 
 def _expand_typevar(annotation: t.Any) -> t.Any:
@@ -237,7 +237,7 @@ def _expand_typevar(annotation: t.Any) -> t.Any:
 
 def _expanded_annotation(annotation: t.Any) -> t.Any:
     """Expand a bare `TypeVar`, rejecting nested generics."""
-    bare = _without_marks(annotation)
+    bare = _unwrap_annotated(annotation)
     if _is_type_var(bare):
         return _expand_typevar(bare)
     if _contains_typevar(bare):
@@ -340,30 +340,6 @@ def _forwarded_declaration(
     return _without_excluded(declaration, exclude)
 
 
-def _collection_element(annotation: object) -> PortDeclaration | None:
-    """Parse the generic leaf forms a graph can validate."""
-    origin = t.get_origin(annotation)
-    if origin is None or annotation in (t.List, t.Dict):  # noqa: UP006 - recognize unparameterized typing aliases
-        return None
-    if origin in (DataList, DataDict):
-        msg = 'Declare graph collections with `list[T]` or `dict[str, T]`, not parameterized ORM containers.'
-        raise GraphTypeCheckError(msg)
-    arguments = t.get_args(annotation)
-    if origin is list and len(arguments) == 1:
-        return declaration_for_annotation(arguments[0], include_defaults=False)
-    if origin is dict and len(arguments) == 2 and arguments[0] is str:
-        return declaration_for_annotation(arguments[1], include_defaults=False)
-    msg = f'Unsupported graph annotation `{annotation}`; use `list[T]` or `dict[str, T]` for typed collections.'
-    raise GraphTypeCheckError(msg)
-
-
-def _element_declaration(alternatives: tuple[object, ...]) -> PortDeclaration | None:
-    """Check each alternative, retaining a contract for a possibly nullable collection."""
-    elements = [_collection_element(item) for item in alternatives if item is not type(None)]
-    # One member contract cannot describe different whole-value alternatives.
-    return elements[0] if len(elements) == 1 else None
-
-
 def declaration_for_annotation(
     annotation: object,
     *,
@@ -392,17 +368,40 @@ def declaration_for_annotation(
     marker = _forward_marker(annotation)
     if marker is not None:
         return _forwarded_declaration(marker.task, marker.exclude)
-    annotation = _without_marks(annotation)
+    annotation = _unwrap_annotated(annotation)
     annotation = _expanded_annotation(annotation)
     fields = _fields_of(annotation)
     if fields is None:
         alternatives = (
-            tuple(_without_marks(item) for item in t.get_args(annotation)) if _is_union(annotation) else (annotation,)
+            tuple(_unwrap_annotated(item) for item in t.get_args(annotation))
+            if _is_union(annotation)
+            else (annotation,)
         )
+        elements: list[PortDeclaration | None] = []
+        for alternative in alternatives:
+            if alternative is type(None):
+                continue
+            origin = t.get_origin(alternative)
+            if origin is None or alternative in (t.List, t.Dict):  # noqa: UP006 - recognize unparameterized aliases
+                elements.append(None)
+                continue
+            if origin in (DataList, DataDict):
+                msg = 'Declare graph collections with `list[T]` or `dict[str, T]`, not parameterized ORM containers.'
+                raise GraphTypeCheckError(msg)
+            arguments = t.get_args(alternative)
+            if origin is list and len(arguments) == 1:
+                member = arguments[0]
+            elif origin is dict and len(arguments) == 2 and arguments[0] is str:
+                member = arguments[1]
+            else:
+                msg = f'Unsupported graph annotation `{alternative}`; use `list[T]` or `dict[str, T]`.'
+                raise GraphTypeCheckError(msg)
+            elements.append(declaration_for_annotation(member, include_defaults=False))
         inferred = _infer_runtime_types(annotation)
         return LeafPortDeclaration(
             types=inferred or None,
-            element=_element_declaration(alternatives),
+            # One member contract cannot describe different whole-value alternatives.
+            element=elements[0] if len(elements) == 1 else None,
             required=required,
             default=default,
             help=resolved_help,
