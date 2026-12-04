@@ -8,8 +8,8 @@
 ###########################################################################
 """Collection typing foundation: one recursive element contract on leaves.
 
-Covers ``list[T]`` and ``dict[str, T]``. Untyped containers, non-``str`` dict
-keys and top-level unions carry no element contract.
+Covers ``list[T]`` and ``dict[str, T]``. Untyped containers and unions of
+multiple non-null types carry no element contract.
 """
 
 from __future__ import annotations
@@ -63,16 +63,15 @@ def test_graph_collections_require_native_annotations(annotation: object) -> Non
         declaration_for_annotation(annotation)
 
 
-def test_untyped_containers_carry_no_element() -> None:
-    assert declaration_for_annotation(list) == LeafPortDeclaration(types=(list,))
-    assert declaration_for_annotation(dict) == LeafPortDeclaration(types=(dict,))
+@pytest.mark.parametrize(('annotation', 'kind'), [(list, list), (dict, dict), (t.List, list), (t.Dict, dict)])  # noqa: UP006
+def test_untyped_containers_carry_no_element(annotation: object, kind: type) -> None:
+    assert declaration_for_annotation(annotation) == LeafPortDeclaration(types=(kind,))
 
 
-def test_non_str_dict_key_carries_no_element() -> None:
-    declaration = declaration_for_annotation(dict[int, int])
-    assert isinstance(declaration, LeafPortDeclaration)
-    assert declaration.types == (dict,)
-    assert declaration.element is None
+@pytest.mark.parametrize('annotation', [dict[int, int], list[int, str], t.Sequence[int], list[t.Sequence[int]] | str])
+def test_unsupported_generic_annotations_are_rejected(annotation: object) -> None:
+    with pytest.raises(GraphTypeCheckError, match='Unsupported graph annotation'):
+        declaration_for_annotation(annotation)
 
 
 def test_nullable_collections_keep_member_types() -> None:

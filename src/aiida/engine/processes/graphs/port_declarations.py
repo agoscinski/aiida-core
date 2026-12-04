@@ -340,19 +340,28 @@ def _forwarded_declaration(
     return _without_excluded(declaration, exclude)
 
 
-def _element_declaration(alternatives: tuple[object, ...]) -> PortDeclaration | None:
-    """Extract the member contract of a possibly nullable collection."""
-    concrete = [item for item in alternatives if item is not type(None)]
-    if len(concrete) != 1:
-        # One member contract cannot describe different whole-value alternatives.
+def _collection_element(annotation: object) -> PortDeclaration | None:
+    """Parse the generic leaf forms a graph can validate."""
+    origin = t.get_origin(annotation)
+    if origin is None or annotation in (t.List, t.Dict):  # noqa: UP006 - recognize unparameterized typing aliases
         return None
-    [collection] = concrete
-    arguments = t.get_args(collection)
-    if t.get_origin(collection) is list and len(arguments) == 1:
+    if origin in (DataList, DataDict):
+        msg = 'Declare graph collections with `list[T]` or `dict[str, T]`, not parameterized ORM containers.'
+        raise GraphTypeCheckError(msg)
+    arguments = t.get_args(annotation)
+    if origin is list and len(arguments) == 1:
         return declaration_for_annotation(arguments[0], include_defaults=False)
-    if t.get_origin(collection) is dict and len(arguments) == 2 and arguments[0] is str:
+    if origin is dict and len(arguments) == 2 and arguments[0] is str:
         return declaration_for_annotation(arguments[1], include_defaults=False)
-    return None
+    msg = f'Unsupported graph annotation `{annotation}`; use `list[T]` or `dict[str, T]` for typed collections.'
+    raise GraphTypeCheckError(msg)
+
+
+def _element_declaration(alternatives: tuple[object, ...]) -> PortDeclaration | None:
+    """Check each alternative, retaining a contract for a possibly nullable collection."""
+    elements = [_collection_element(item) for item in alternatives if item is not type(None)]
+    # One member contract cannot describe different whole-value alternatives.
+    return elements[0] if len(elements) == 1 else None
 
 
 def declaration_for_annotation(
@@ -390,9 +399,6 @@ def declaration_for_annotation(
         alternatives = (
             tuple(_without_marks(item) for item in t.get_args(annotation)) if _is_union(annotation) else (annotation,)
         )
-        if any(t.get_origin(item) in (DataList, DataDict) for item in alternatives):
-            msg = 'Declare graph collections with `list[T]` or `dict[str, T]`, not parameterized ORM containers.'
-            raise GraphTypeCheckError(msg)
         inferred = _infer_runtime_types(annotation)
         return LeafPortDeclaration(
             types=inferred or None,
