@@ -554,6 +554,9 @@ class Dependency:
     target_port: str
 
     def __post_init__(self) -> None:
+        if self.source is not Source.GRAPH_INPUT and not isinstance(self.source, str):
+            msg = 'a dependency source must be a step name or graph input.'  # type: ignore[unreachable]
+            raise GraphTypeCheckError(msg)
         # Deserialized data can violate the constructor's annotations.
         if not isinstance(self.source_port, str) or not isinstance(self.target_port, str):  # type: ignore[redundant-expr]
             msg = 'a dependency must name both ports as strings.'  # type: ignore[unreachable]

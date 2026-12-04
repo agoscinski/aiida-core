@@ -141,6 +141,13 @@ def test_collection_union_retains_outer_types() -> None:
     assert declaration_for_annotation(list[list[int] | str]) == LeafPortDeclaration(types=(list,), element=union)
 
 
+def test_malformed_element_must_be_a_declaration() -> None:
+    dumped = dump_declaration(declaration_for_annotation(list[int]))
+    dumped['element'] = 42
+    with pytest.raises(GraphTypeCheckError, match='port declaration must be a mapping'):
+        load_declaration(dumped)
+
+
 def test_collection_member_defaults_are_not_evaluated() -> None:
     declaration = declaration_for_annotation(list[DefaultedOutput])
     assert isinstance(declaration, LeafPortDeclaration)

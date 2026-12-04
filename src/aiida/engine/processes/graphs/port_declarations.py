@@ -493,8 +493,11 @@ def dump_declaration(declaration: PortDeclaration, *, defaults: bool = True) -> 
     return result
 
 
-def load_declaration(data: Mapping[str, t.Any]) -> PortDeclaration:
+def load_declaration(data: object) -> PortDeclaration:
     """Restore a native contract without importing or constructing process ports."""
+    if not isinstance(data, Mapping):
+        msg = 'a port declaration must be a mapping.'
+        raise GraphTypeCheckError(msg)
     for key in ('required', 'kind'):
         if key not in data:
             msg = f'malformed port declaration; missing key {key!r}.'
@@ -506,6 +509,11 @@ def load_declaration(data: Mapping[str, t.Any]) -> PortDeclaration:
     default = json_default(data['default']) if 'default' in data else UNSPECIFIED
     if data['kind'] == 'leaf':
         types = data.get('types')
+        if types is not None and (
+            not isinstance(types, list) or not all(kind is None or isinstance(kind, str) for kind in types)
+        ):
+            msg = 'port declaration types must be a list of type identifiers or null.'
+            raise GraphTypeCheckError(msg)
         mutable = data.get('mutable', False)
         if not isinstance(mutable, bool):
             msg = 'port declarations require a boolean mutable flag.'
@@ -528,8 +536,12 @@ def load_declaration(data: Mapping[str, t.Any]) -> PortDeclaration:
         if 'fields' not in data:
             msg = "malformed port declaration; missing key 'fields'."
             raise GraphTypeCheckError(msg)
+        fields = data['fields']
+        if not isinstance(fields, Mapping) or not all(isinstance(name, str) for name in fields):
+            msg = 'port namespace fields must be a mapping with string keys.'
+            raise GraphTypeCheckError(msg)
         return PortNamespaceDeclaration(
-            fields=tuple((name, load_declaration(field)) for name, field in data['fields'].items()),
+            fields=tuple((name, load_declaration(field)) for name, field in fields.items()),
             required=required,
             help=help,
             default=default,

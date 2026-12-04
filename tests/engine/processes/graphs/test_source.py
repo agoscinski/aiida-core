@@ -743,3 +743,10 @@ def test_loop_condition_must_be_threaded_state() -> None:
     tasks[index] = replace(tasks[index], condition_port='zzz')
     with pytest.raises(GraphTypeCheckError, match='must take its condition as state'):
         replace(spec, steps=tuple(tasks))
+
+
+def test_invalid_dependency_source_is_not_discarded() -> None:
+    template = calls.chain.build().to_dict()
+    template['dependencies'][0]['source'] = 42
+    with pytest.raises(GraphTypeCheckError, match='dependency source must be a step name'):
+        GraphIR.from_dict(template)
