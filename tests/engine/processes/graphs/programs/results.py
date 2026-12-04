@@ -97,7 +97,7 @@ def missing_result_wrapper(value: int) -> Result[int, DivisionErrors]:
 @graph
 def ratio_signed(numerator: float, denominator: float) -> float:
     """Divide, routing each declared failure to its own handler."""
-    value, error = divide_signed(numerator=numerator, denominator=denominator)
+    value, error = divide_signed.catch()(numerator=numerator, denominator=denominator)
     if error is None:
         selected = value
     elif error is DivisionErrors.ZERO_DENOMINATOR:
@@ -110,12 +110,35 @@ def ratio_signed(numerator: float, denominator: float) -> float:
 @graph
 def ratio_fallback(numerator: float, denominator: float) -> float:
     """Divide, recovering failures from either error enum."""
-    value, error = divide_signed(numerator=numerator, denominator=denominator)
+    value, error = divide_signed.catch().alias('signed_ratio')(numerator=numerator, denominator=denominator)
     if error is not None:
         selected = union_fallback(error=error)
     else:
         selected = value
     return selected
+
+
+@graph
+def catch_without_declared_failures(value: int) -> ExitCode:
+    return legacy_exit.catch()(value=value)
+
+
+@graph
+def catch_with_arguments(value: float) -> float | None:
+    outcome = divide.catch(value)(numerator=value, denominator=1)
+    return outcome.value
+
+
+@graph
+def catch_twice(value: float) -> float | None:
+    outcome = divide.catch().catch()(numerator=value, denominator=1)
+    return outcome.value
+
+
+@graph
+def catch_after_invocation(value: float) -> float | None:
+    result, _ = divide(numerator=value, denominator=1).catch()
+    return result
 
 
 @graph

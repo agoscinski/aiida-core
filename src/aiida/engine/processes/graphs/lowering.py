@@ -279,6 +279,7 @@ class _ProcessCallTarget:
     name: str
     handle: _ProcessHandle
     alias_source: ast.Call | None = None
+    capture_error: bool = False
 
 
 _Value: t.TypeAlias = _Reference | Literal
@@ -1363,6 +1364,8 @@ def _bind_callable(state: _LoweringState, expression: ast.expr) -> _ProcessCallT
         receiver = _bind_callable(state, member.value)
         if member.attr == 'alias':
             return _bind_call_site_alias(state, receiver, expression)
+        if member.attr == 'catch':
+            return _bind_call_site_catch(state, receiver, expression)
         _reject(state, node=member, reason=f'callable member {member.attr!r} is not supported')
 
     namespace = state.definition.function.__globals__
@@ -1441,6 +1444,17 @@ def _bind_call_site_alias(state: _LoweringState, receiver: _ProcessCallTarget, s
     except ValueError as exception:
         _reject(state, node=argument, reason=f'invalid call-site name {name!r}: {exception}')
     return replace(receiver, name=name, alias_source=source)
+
+
+def _bind_call_site_catch(state: _LoweringState, receiver: _ProcessCallTarget, source: ast.Call) -> _ProcessCallTarget:
+    """Validate explicit capture against the task's existing error contract."""
+    if source.args or source.keywords:
+        _reject(state, node=source, reason='`catch()` takes no arguments')
+    if receiver.capture_error:
+        _reject(state, node=source, reason='a call site can only catch once')
+    if isinstance(receiver.handle, GraphHandle) or not receiver.handle._task_spec.exit_codes:
+        _reject(state, node=source, reason='`catch()` requires a task with declared failures')
+    return replace(receiver, capture_error=True)
 
 
 def _claim_name(state: _LoweringState, name: str, *, alias_source: ast.Call | None = None) -> str:
@@ -1938,6 +1952,8 @@ def _lower_call_expression(state: _LoweringState, inputs: _ExpressionInputs, sou
             _reject(state, node=source, reason=str(exception))
     if isinstance(source.func, ast.Attribute):
         parent = source.func.value
+        if source.func.attr == 'catch' and isinstance(parent, ast.Call):
+            _reject(state, node=source.func, reason='apply `catch()` before invoking the task: `task.catch()(...)`')
         if (
             isinstance(parent, ast.Name)
             and parent.id == 'int'
