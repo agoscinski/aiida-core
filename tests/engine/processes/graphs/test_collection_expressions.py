@@ -299,3 +299,8 @@ def test_nested_comprehensions_share_iteration_budget(monkeypatch: pytest.Monkey
     monkeypatch.setattr(python_operations, '_ITERATION_LIMIT', 8)
     [pending] = GraphRun(template).step().starts
     assert pending.inputs == {'values': [3, 0]}
+
+
+def test_inline_sum_matches_python() -> None:
+    values = [1e16, 1.0, -1e16]
+    assert python_operations.execute_operation('sum', (values,)) == sum(values)
