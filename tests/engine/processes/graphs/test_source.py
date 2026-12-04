@@ -163,6 +163,43 @@ def test_task_alias_does_not_collide_with_generated_name() -> None:
     assert len(calls.collision.build().steps) == 3
 
 
+def test_call_site_aliases_survive_serialization() -> None:
+    """Aliases name calls and their wiring without adding steps of their own."""
+    spec = calls.named_calls.build()
+    assert spec.task_names == ('prepare_sum', 'finish_sum')
+    assert spec.dependencies == (
+        Dependency(Source.GRAPH_INPUT, 'prepare_sum', 'x', 'x'),
+        Dependency('prepare_sum', 'finish_sum', 'result', 'x'),
+    )
+    assert GraphIR.from_dict(json.loads(json.dumps(spec.to_dict()))) == spec
+
+
+def test_explicit_name_is_reserved_before_nested_call() -> None:
+    spec = calls.named_nested_call.build()
+    assert spec.task_names == ('add_2', 'add')
+    assert Dependency('add_2', 'add', 'result', 'x') in spec.dependencies
+
+
+@pytest.mark.parametrize(
+    ('declaration', 'message'),
+    [
+        pytest.param(calls.duplicate_call_alias, "call-site name 'same' is already in use", id='duplicate'),
+        pytest.param(calls.alias_after_generated_name, "call-site name 'add' is already in use", id='generated'),
+        pytest.param(calls.invalid_call_alias, "invalid call-site name 'not-a-label'", id='invalid-label'),
+        pytest.param(calls.dynamic_call_alias, 'requires a literal string name', id='dynamic'),
+        pytest.param(calls.repeated_call_alias, 'can only have one alias', id='repeated-modifier'),
+    ],
+)
+def test_invalid_call_site_alias(declaration: GraphHandle, message: str) -> None:
+    with pytest.raises(GraphLanguageError, match=message):
+        declaration.build()
+
+
+def test_call_site_alias_requires_graph_source() -> None:
+    with pytest.raises(GraphError, match='only available in a `@graph` body'):
+        tasks.add.alias('named')
+
+
 def test_parameter_defaults_fill_missing_inputs() -> None:
     """Literal parameter defaults apply without passing the input."""
     spec = parameters.default_parameter.build()

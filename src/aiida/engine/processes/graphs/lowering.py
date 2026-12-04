@@ -107,6 +107,7 @@ from aiida.engine.processes.graphs.shapes import (
 )
 from aiida.engine.processes.graphs.tasks import (
     CalcJobTaskHandle,
+    CallSiteModifiers,
     FunctionTaskHandle,
     PortDeclarationMapping,
     WorkChainTaskHandle,
@@ -143,7 +144,7 @@ _VALUE_REJECTIONS: dict[tuple[type[ast.expr], ...], str] = {
 }
 
 
-class GraphHandle(t.Generic[P, R]):
+class GraphHandle(CallSiteModifiers, t.Generic[P, R]):
     """An importable source declaration that builds without executing its body."""
 
     def __init__(self, function: Callable[P, R]) -> None:
@@ -273,6 +274,7 @@ class _ProcessCallTarget:
 
     name: str
     declaration: TaskIR | _SourceDefinition
+    alias_source: ast.Call | None = None
 
 
 _Value: t.TypeAlias = _Reference | Literal
@@ -332,6 +334,7 @@ class _LoweringState:
     input_shapes: dict[str, PortDeclaration] = field(default_factory=dict)
     names: dict[str, _Reference] = field(default_factory=dict)
     used: Counter[str] = field(default_factory=Counter)
+    step_names: set[str] = field(default_factory=set)
     locals: Mapping[str, _Operand] = field(default_factory=dict)
     deferred: ast.expr | None = None
 
@@ -1351,6 +1354,13 @@ def _split_dotted(expression: ast.Attribute) -> tuple[str, list[str]] | None:
 
 def _bind_callable(state: _LoweringState, expression: ast.expr) -> _ProcessCallTarget:
     """Resolve an importable declaration without binding its call arguments."""
+    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute):
+        member = expression.func
+        receiver = _bind_callable(state, member.value)
+        if member.attr == 'alias':
+            return _bind_call_site_alias(state, receiver, expression)
+        _reject(state, node=member, reason=f'callable member {member.attr!r} is not supported')
+
     namespace = state.definition.function.__globals__
     if isinstance(expression, ast.Name):
         base = expression.id
@@ -1412,16 +1422,41 @@ def _resolve_dotted(state: _LoweringState, expression: ast.expr, *, base: str, p
     return target
 
 
-def _claim_name(state: _LoweringState, name: str) -> str:
-    """Return a step name unused in this graph body."""
-    state.used[name] += 1
-    count = state.used[name]
-    taken: set[str] = {step.name for step in state.tasks}
+def _bind_call_site_alias(state: _LoweringState, receiver: _ProcessCallTarget, source: ast.Call) -> _ProcessCallTarget:
+    """Read a literal alias without lowering any runtime expressions."""
+    if receiver.alias_source is not None:
+        _reject(state, node=source, reason='a call site can only have one alias')
+    if len(source.args) == 1 and not source.keywords:
+        argument = source.args[0]
+    elif not source.args and len(source.keywords) == 1 and source.keywords[0].arg == 'name':
+        argument = source.keywords[0].value
+    else:
+        _reject(state, node=source, reason='alias() requires exactly one name argument')
+    if not isinstance(argument, ast.Constant) or not isinstance(argument.value, str):
+        _reject(state, node=argument, reason='alias() requires a literal string name')
+    name = argument.value
+    try:
+        validate_link_label(name)
+    except ValueError as exception:
+        _reject(state, node=argument, reason=f'invalid call-site name {name!r}: {exception}')
+    return replace(receiver, name=name, alias_source=source)
+
+
+def _claim_name(state: _LoweringState, name: str, *, alias_source: ast.Call | None = None) -> str:
+    """Reserve a step name even if dependencies are emitted before the step itself."""
+    if alias_source is not None:
+        if name in state.step_names:
+            _reject(state, node=alias_source, reason=f'call-site name {name!r} is already in use')
+        state.step_names.add(name)
+        return name
+
+    count = state.used[name] + 1
     instance = name if count == 1 else f'{name}_{count}'
-    while instance in taken:
+    while instance in state.step_names:
         count += 1
         instance = f'{name}_{count}'
     state.used[name] = count
+    state.step_names.add(instance)
     return instance
 
 
@@ -1474,8 +1509,8 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
         _reject(state, node=state.deferred, reason=msg)
     target = _lower_graph(declaration, stack=state.stack) if isinstance(declaration, _SourceDefinition) else declaration
     inputs = target.input_declaration
+    instance = _claim_name(state, name, alias_source=callable_target.alias_source)
     keywords = _bind_positional(state, expression=source, name=name, inputs=inputs)
-    instance = _claim_name(state, name)
     values, given = _lower_call_inputs(state, instance=instance, name=name, inputs=inputs, keywords=keywords)
     if missing := _missing_required_inputs(inputs, values):
         msg = (

@@ -89,6 +89,46 @@ def nested(x: int, y: int) -> int:
 
 
 @graph
+def named_calls(x: int) -> int:
+    """Name a module-qualified task call and a subgraph call."""
+    first = tasks.add.alias('prepare_sum')(x, 2)
+    return chain.alias(name='finish_sum')(x=first, y=1)
+
+
+@graph
+def named_nested_call(x: int) -> int:
+    """Reserve the explicit name before the inner call generates its name."""
+    return add.alias('add')(x=add(x=x, y=1), y=2)
+
+
+@graph
+def duplicate_call_alias(x: int) -> int:
+    first = add.alias('same')(x=x, y=1)
+    return add.alias('same')(x=first, y=2)
+
+
+@graph
+def alias_after_generated_name(x: int) -> int:
+    first = add(x=x, y=1)
+    return add.alias('add')(x=first, y=2)
+
+
+@graph
+def invalid_call_alias(x: int) -> int:
+    return add.alias('not-a-label')(x=x, y=1)
+
+
+@graph
+def dynamic_call_alias(x: int, name: str) -> int:
+    return add.alias(name)(x=x, y=1)
+
+
+@graph
+def repeated_call_alias(x: int) -> int:
+    return add.alias('first').alias('second')(x=x, y=1)
+
+
+@graph
 def nested_multiply_add(x: int, y: int, z: int) -> int:
     """Nest the multiply-add graph once."""
     intermediate = multiply_add(x=x, y=y, z=z)
