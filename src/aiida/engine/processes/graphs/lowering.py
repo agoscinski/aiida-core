@@ -286,6 +286,7 @@ class _ExpressionInputs:
     instance: str | None = None
     captures: dict[tuple[str | None, str], str] = field(default_factory=dict)
     types: dict[str, ValueType] = field(default_factory=dict)
+    pending_evaluation: bool = False
 
     def step_name(self, state: _LoweringState) -> str:
         """Reserve the step name before creating its dependencies."""
@@ -323,6 +324,7 @@ class _LoweringState:
     _names: dict[str, _Reference] = field(default_factory=dict)
     used: set[str] = field(default_factory=set)
     name_counts: dict[str, int] = field(default_factory=dict)
+    after_expression: bool = False
     locals: Mapping[str, _Operand] = field(default_factory=dict)
     deferred: ast.expr | None = None
     enclosing: _LoweringState | None = None
@@ -691,7 +693,7 @@ def _fields(reference: _Reference) -> dict[str, _Reference]:
 def _lower_return(state: _LoweringState, expression: ast.expr) -> dict[str, _ReferenceTree]:
     """Return a leaf reference, a namespace reference, or a nested mapping of those."""
     if isinstance(expression, ast.Dict):
-        lowered = _lower_return_value(state, expression)
+        lowered = _lower_return_value(replace(state), expression)
         assert isinstance(lowered, dict)
         return lowered
     reference = _lower_value(state, expression)
@@ -723,7 +725,9 @@ def _lower_return_value(state: _LoweringState, expression: ast.expr) -> _Referen
                 _reject(state, node=expression, reason=msg)
             nested[key.value] = _lower_return_value(state, value)
         return nested
+    start = len(state.steps)
     reference = _lower_value(state, expression)
+    state.after_expression |= any(isinstance(step, ExprStep) for step in state.steps[start:])
     if not isinstance(reference, _Reference):
         msg = 'graphs return existing nodes rather than creating data; ' + 'return a task output or graph input instead'
         _reject(state, node=expression, reason=msg)
@@ -1446,6 +1450,7 @@ def _lower_call_inputs(
     state: _LoweringState, *, instance: str, name: str, inputs: PortNamespaceDeclaration, keywords: list[ast.keyword]
 ) -> tuple[dict[str, _CallInput], dict[str, _CapturedValue]]:
     """Lower arguments in source order into literal inputs and dependencies."""
+    state = replace(state)
     seen: set[str] = set()
     values: dict[str, _CallInput] = {}
     given: dict[str, _CapturedValue] = {}
@@ -1464,7 +1469,10 @@ def _lower_call_inputs(
                 + f'{port!r} is not an input of {name!r}; check the spelling instead'
             )
             _reject(state, node=keyword, reason=msg)
+        start = len(state.steps)
         for path, argument in _lower_input(state, path=port, expression=keyword.value, declaration=declaration):
+            state.after_expression |= any(isinstance(step, ExprStep) for step in state.steps[start:])
+            start = len(state.steps)
             values[path] = argument
             if isinstance(argument, dict):
                 _place(given, path, copy.deepcopy(argument))
@@ -1763,6 +1771,10 @@ def _lower_call_expression(state: _LoweringState, inputs: _ExpressionInputs, sou
             or (state.has_name(split[0]) and not inspect.ismodule(state.definition.function.__globals__.get(split[0])))
         ):
             return _lower_member_call(state, inputs, source, source.func)
+    if state.deferred is None and (inputs.pending_evaluation or state.after_expression):
+        _reject(
+            state, node=source, reason='a task call would run before an earlier expression; split them into statements'
+        )
     return _lower_process_call(state, source)
 
 
@@ -1852,6 +1864,7 @@ def _lower_fstring(state: _LoweringState, inputs: _ExpressionInputs, source: ast
         except GraphTypeCheckError as exception:
             _reject(state, node=item_node, reason=str(exception))
         parts.append(FormatValue(operand=operand.expression, spec=spec))
+        inputs.pending_evaluation = True
     result = parts[0]
     for part in parts[1:]:
         result = BinaryOperation(operation=BinaryOperator.ADD, left=result, right=part)
@@ -1861,7 +1874,16 @@ def _lower_fstring(state: _LoweringState, inputs: _ExpressionInputs, source: ast
 def _lower_expression(
     state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr
 ) -> Literal | _Reference | _Operand:
-    """Resolve an AST node to a literal, a graph endpoint, or an evaluator operand."""
+    """Resolve an AST node and remember work that cannot run before a nested task."""
+    value = _lower_expression_node(state, inputs, expression)
+    if isinstance(value, _Operand) and not isinstance(value.expression, (Literal, Reference)):
+        inputs.pending_evaluation = True
+    return value
+
+
+def _lower_expression_node(
+    state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr
+) -> Literal | _Reference | _Operand:
     if isinstance(expression, ast.Call):
         return _lower_call_expression(state, inputs, expression)
     if isinstance(expression, (ast.BinOp, ast.Compare)):

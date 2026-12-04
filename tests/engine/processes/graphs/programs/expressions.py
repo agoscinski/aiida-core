@@ -22,7 +22,8 @@ def arithmetic_expression(value: int = 4) -> int:
 def mixed_expression(value: int) -> int:
     """Compose nested Python operations with declared task calls in both directions."""
     computed = 1 + 3 * add(x=value, y=2)
-    return add(x=computed - 2, y=add(x=1, y=2))
+    other = add(x=1, y=2)
+    return add(x=computed - 2, y=other)
 
 
 @graph
@@ -53,7 +54,8 @@ def encode_integer(value: int) -> int:
 @graph
 def integer_properties(value: int) -> int:
     """Read scalar properties on an integer wire, a call result and a literal."""
-    return add(x=value.real + add(x=value, y=1).conjugate().numerator, y=(0).imag + value.denominator)
+    added = add(x=value, y=1)
+    return add(x=value.real + added.conjugate().numerator, y=(0).imag + value.denominator)
 
 
 @graph
@@ -141,6 +143,16 @@ def nonfinite_literal(value: int) -> int:
 
 
 @graph
+def reordered_operand(value: int, zero: int) -> int:
+    return add(x=(value // zero) + add(x=value, y=1), y=0)
+
+
+@graph
+def reordered_argument(value: int, zero: int) -> int:
+    return add(x=value // zero, y=add(x=value, y=1))
+
+
+@graph
 def expression_result_attribute(value: int) -> int:
     return add(x=(value + 1).result, y=0)
 
@@ -154,3 +166,9 @@ def expression_2(value: int) -> int:
 def expression_name_collision(value: int) -> int:
     previous = value + 1
     return add(x=previous + expression_2(value=value), y=0)
+
+
+@graph
+def reversed_keywords(value: int, zero: int, values: list[int]) -> int:
+    encoded = value.to_bytes(signed=value // zero == 0, byteorder='little', length=values[9])
+    return add(x=int.from_bytes(encoded), y=0)

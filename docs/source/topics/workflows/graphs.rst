@@ -80,6 +80,7 @@ Each name is bound once; only ``if`` arms and ``while`` bodies rebind names boun
 
 For example, ``return add(x=1 + add(x=x, y=2) * 3, y=0)`` schedules two task calls and evaluates the arithmetic expression between them.
 The graph runner evaluates the expression without launching a child process or creating a data node.
+When a nested task would have to wait for an earlier expression in the same statement, split them into separate assignments and pass the earlier result to the task if it must wait for it.
 A Python value produced by an expression can feed a task, but it cannot be returned as a graph output: the graph can only return existing nodes.
 See :ref:`reference:graph_python` for the supported Python expressions and their operand types.
 Unsupported syntax raises a ``GraphLanguageError`` naming its source line when the intermediate representation is built.

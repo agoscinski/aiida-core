@@ -71,7 +71,7 @@ __all__ = (
     'TaskIR',
 )
 
-_GRAPH_IR_VERSION: t.Final = '0.1'
+_GRAPH_IR_VERSION: t.Final = '0.2'
 _TASK_IR_VERSION: t.Final = '0.1'
 _CONDITION_PORT: t.Final = 'condition'
 _StepKind: t.TypeAlias = t.Literal['process', 'graph', 'branch', 'loop', 'expression']
