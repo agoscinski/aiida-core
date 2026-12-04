@@ -71,13 +71,6 @@ _V = t.TypeVar('_V')
 _E = t.TypeVar('_E')
 
 
-def _typevar_solution(
-    target: FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle,
-) -> tuple[TypevarPositions, t.Any | None]:
-    """Return a task handle's type variable map from its declaration."""
-    return target._task_spec.typevar_inputs, target._task_spec.typevar_output
-
-
 def _typevar_positions(function: Callable[..., t.Any]) -> tuple[TypevarPositions, t.Any | None]:
     """Map each bare `TypeVar` to its input ports and output flag."""
     hints = t.get_type_hints(function, include_extras=True)
