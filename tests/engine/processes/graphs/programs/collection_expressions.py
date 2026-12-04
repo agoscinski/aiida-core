@@ -217,10 +217,10 @@ def mismatched_loop(flag: bool, value: str) -> int:
 
 @graph
 def mismatched_loop_members(flag: bool, values: list[int]) -> int:
-    """A carried collection must retain its member type after each iteration."""
+    """An expression must accept collection members from the previous iteration."""
     while flag:
+        flag = flag_ready(flag=values[0] + 1 > 0)
         values = string_collection()
-        flag = flag_ready(flag=False)
     return add(x=len(values), y=0)
 
 

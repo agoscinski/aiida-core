@@ -109,12 +109,16 @@ def test_task_rejects_invalid_output_members() -> None:
     ('declaration', 'message'),
     [
         (collection_expressions.mismatched_loop, 'loop.*incompatible'),
-        (collection_expressions.mismatched_loop_members, 'loop.*members.*incompatible'),
     ],
 )
 def test_control_flow_rejects_incompatible_contracts(declaration: GraphHandle, message: str) -> None:
     with pytest.raises(GraphTypeCheckError, match=message):
         declaration.build()
+
+
+def test_loop_checks_feedback_members_against_initial_contract() -> None:
+    with pytest.raises(GraphTypeCheckError, match=r'loop .* state `values` members has incompatible types'):
+        collection_expressions.mismatched_loop_members.build()
 
 
 def test_branch_checks_joined_collection_member_at_consumer() -> None:
