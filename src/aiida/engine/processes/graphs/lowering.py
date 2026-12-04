@@ -170,7 +170,7 @@ class GraphHandle(t.Generic[P, R]):
         Lowering validates the source, so this raises its diagnostics early.
         """
         if self._template is None:
-            self._template = _lower_graph(self, stack=())
+            self._template = _lower_graph(self._definition, stack=())
         return self._template
 
     @property
@@ -265,15 +265,12 @@ class _Reference:
         return required_declaration(self.contract) if isinstance(self.contract, LeafType) else self.contract
 
 
-_ProcessHandle: t.TypeAlias = FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle
-
-
 @dataclass(frozen=True)
 class _ProcessCallTarget:
-    """A task or subgraph resolved at build time, before binding its arguments."""
+    """An internal declaration and its modifiers, before binding call arguments."""
 
     name: str
-    handle: _ProcessHandle
+    declaration: TaskIR | _SourceDefinition
 
 
 _Value: t.TypeAlias = _Reference | Literal
@@ -1186,16 +1183,19 @@ def _bind_callable(state: _LoweringState, expression: ast.expr) -> _ProcessCallT
         )
         _reject(state, node=expression, reason=msg)
     label = '.'.join([base, *parts])
-    target = _resolve_dotted(state, expression, base=base, parts=parts, label=label) if parts else namespace.get(base)
-    if isinstance(target, (FunctionTaskHandle, CalcJobTaskHandle, WorkChainTaskHandle, GraphHandle)):
-        return _ProcessCallTarget(name=parts[-1] if parts else base, handle=target)
-    if target is None and label in vars(builtins):
+    handle = _resolve_dotted(state, expression, base=base, parts=parts, label=label) if parts else namespace.get(base)
+    name = parts[-1] if parts else base
+    if isinstance(handle, GraphHandle):
+        return _ProcessCallTarget(name=name, declaration=handle._definition)
+    if isinstance(handle, (FunctionTaskHandle, CalcJobTaskHandle, WorkChainTaskHandle)):
+        return _ProcessCallTarget(name=name, declaration=handle._task_spec)
+    if handle is None and label in vars(builtins):
         msg = (
             'built-ins run as plain Python with no record kept; '
             + f'built-in {label!r} cannot run here; wrap it in a task instead'
         )
         _reject(state, node=expression, reason=msg)
-    if target is None and label not in namespace:
+    if handle is None and label not in namespace:
         msg = 'calls must name an importable declaration; ' + f'unknown name {label!r}; check the spelling instead'
         _reject(state, node=expression, reason=msg)
     msg = (
@@ -1277,7 +1277,7 @@ def _solved_spec(spec: TaskIR, arguments: Mapping[str, _CallInput]) -> TaskIR:
 def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
     """Add a process step after lowering the expressions that supply its inputs."""
     callable_target = _bind_callable(state, source.func)
-    name, handle = callable_target.name, callable_target.handle
+    name, declaration = callable_target.name, callable_target.declaration
     if state.deferred is not None:
         msg = (
             'deferred operands and branches run only when selected, so a call inside one would '
@@ -1285,12 +1285,8 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
             + 'and use its result here instead'
         )
         _reject(state, node=state.deferred, reason=msg)
-    target: TaskIR | GraphIR = (
-        _lower_graph(handle, stack=state.stack) if isinstance(handle, GraphHandle) else handle._task_spec
-    )
+    target = _lower_graph(declaration, stack=state.stack) if isinstance(declaration, _SourceDefinition) else declaration
     inputs = target.input_declaration
-    if isinstance(handle, CalcJobTaskHandle):
-        assert all(field != 'metadata' for field, _ in inputs.fields), 'CalcJob metadata is not a graph input'
     keywords = _bind_positional(state, expression=source, name=name, inputs=inputs)
     instance = _claim_name(state, name)
     values, given = _lower_call_inputs(state, instance=instance, name=name, inputs=inputs, keywords=keywords)
@@ -1300,13 +1296,11 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
             + f'task {name!r} is missing required inputs: {missing}; pass them as call arguments'
         )
         _reject(state, node=source, reason=msg)
-    if not isinstance(handle, GraphHandle):
-        assert isinstance(target, TaskIR)
+    if isinstance(target, TaskIR):
         target = _solved_spec(target, values)
-    if isinstance(target, GraphIR):
-        state.steps.append(GraphCall(name=instance, inputs=given, body=target))
-    else:
         state.steps.append(TaskCall(name=instance, inputs=given, spec=target))
+    else:
+        state.steps.append(GraphCall(name=instance, inputs=given, body=target))
     return _Reference(instance, port=target.result_port, contract=target.result_declaration)
 
 
@@ -2033,9 +2027,8 @@ def _select_field(
     return _Reference(value.step, port=path, contract=declaration)
 
 
-def _lower_graph(handle: GraphHandle, stack: tuple[str, ...]) -> GraphIR:
+def _lower_graph(definition: _SourceDefinition, stack: tuple[str, ...]) -> GraphIR:
     """Lower a graph and its callees, rejecting recursive calls."""
-    definition = handle._definition
     key = definition.key
     if key in stack:
         msg = (
