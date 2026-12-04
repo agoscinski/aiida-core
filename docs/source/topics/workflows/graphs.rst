@@ -34,16 +34,13 @@ For workflows that pass data from step to step, graphs have these advantages ove
 
 * **Less boilerplate:** inputs and outputs come from function signatures, so no ``define`` method, ``spec`` or outline is needed.
 * **No subclassing:** graphs are plain decorated functions; work chains require subclassing ``WorkChain``.
-* **Inspectable before launch:** the graph structure is a plain object that can be checked, drawn, and processed by tools, see :ref:`topics:workflows:graphs:inspecting`.
-* **Early errors:** AiiDA checks the whole graph before any task runs, and each error names its source line. A work chain only fails at runtime, when it reaches the faulty step.
-* **Fast iteration:** edit the source and resubmit. Each submission carries its own copy of the graph structure and the task bodies, so the daemon needs no restart.
-* **Recorded structure:** the graph structure is stored as an input of the graph process, so the provenance shows what was planned as well as what ran.
+* **Inspectable before launch:** you can check and draw a graph before running it; see :ref:`topics:workflows:graphs:inspecting`.
+* **Early errors:** AiiDA checks the graph before any task runs.
+* **Fast iteration:** edit the source and resubmit without restarting the daemon.
+* **Recorded structure:** the provenance shows what was planned as well as what ran.
 
 Graph language
 --------------
-
-AiiDA reads the source of a ``@graph`` function and builds an intermediate representation from it: a JSON-serializable graph of process calls, expressions, and the dependencies between them.
-The engine executes this intermediate representation.
 
 .. important::
 
@@ -56,14 +53,7 @@ The graph body supports:
 * Graph inputs and names bound on an earlier line, such as ``product`` in ``add(x=product, y=z)``, as arguments.
 * Literal numbers, strings, booleans, and ``None`` as arguments, such as ``y=1``.
 * Arithmetic expressions using ``+``, ``-``, and ``*`` on non-nullable integers and finite floats, including declared task or subgraph results.
-* Integer methods: ``as_integer_ratio()``, ``bit_count()``, ``bit_length()``, ``conjugate()``, and ``to_bytes(length=1, byteorder='big', signed=False)``.
-  The ``is_integer()`` method is available on Python 3.12 and later.
-  The ``real``, ``imag``, ``numerator``, and ``denominator`` properties are also available.
-  Use ``int.from_bytes(data, byteorder='big', signed=False)`` to decode a ``bytes`` value, including a bytes literal or the result of ``to_bytes()``.
-  Unlike Python's full interface, these methods do not accept arbitrary objects implementing conversion protocols.
-  The tuple from ``as_integer_ratio()`` is a native value; graph syntax does not yet support indexing or unpacking it.
-  For example, ``add(x=(value + 1).bit_count(), y=0)`` computes the task argument without launching a child process for the method call.
-  Value-dependent errors, such as an integer not fitting in the requested byte length, are reported at runtime.
+* Selected Python methods and properties, such as ``(value + 1).bit_count()``; see :ref:`reference:graph_python`.
 * ``if``, with or without ``elif`` and ``else``, and ``while``, see :ref:`topics:workflows:graphs:control_flow`.
 * One final ``return`` of a name, a field, or a call, or of a ``dict`` of those, possibly nested, with literal string keys.
 * ``.key`` or ``['key']`` to select an output of a multi-output call or a field of a namespace input; ``.result`` on a single-output call is optional.
@@ -78,12 +68,11 @@ A call with a result can be used in an assignment, a return, an arithmetic expre
 A call without a result must still be assigned to a name.
 Each name is bound once; only ``if`` arms and ``while`` bodies rebind names bound before them.
 
-For example, ``return add(x=1 + add(x=x, y=2) * 3, y=0)`` schedules two task calls and evaluates the arithmetic expression between them.
-The graph runner evaluates the expression without launching a child process or creating a data node.
+For example, ``return add(x=1 + add(x=x, y=2) * 3, y=0)`` uses the inner task's result in the outer task's argument.
 When a nested task would have to wait for an earlier expression in the same statement, split them into separate assignments and pass the earlier result to the task if it must wait for it.
-A Python value produced by an expression can feed a task, but it cannot be returned as a graph output: the graph can only return existing nodes.
+A Python value produced by an expression can feed a task, but a graph can only return existing nodes.
 See :ref:`reference:graph_python` for the supported Python expressions and their operand types.
-Unsupported syntax raises a ``GraphLanguageError`` naming its source line when the intermediate representation is built.
+AiiDA reports unsupported syntax before launching any tasks.
 
 A graph can also use a comparison directly as the condition of an ``if``:
 
@@ -97,8 +86,7 @@ A graph can also use a comparison directly as the condition of an ``if``:
             chosen = add(x=x, y=2)
         return chosen
 
-The runner evaluates ``x > 0`` to a Python boolean without launching a task for the comparison.
-Only the selected branch runs its ``add`` task, and the graph returns that task's output node.
+Only the selected branch calls ``add``.
 
 Launching
 ---------
@@ -135,9 +123,8 @@ Where to define graphs
 ^^^^^^^^^^^^^^^^^^^^^^
 
 Graphs and tasks can be defined in a module, a script, or a notebook.
-Each submission carries the graph structure and a pickled copy of every task, so the daemon needs no access to the files that define them.
-These copies include helpers defined in the same file as the task.
-Helpers imported from other files are referenced by name, so the daemon imports them; those files must be installed or on the daemon's ``PYTHONPATH``.
+The daemon can run tasks and helpers defined alongside the graph without access to its source file.
+Dependencies imported from other files must be installed in the daemon environment or available on its ``PYTHONPATH``.
 
 Task kinds
 ----------
@@ -506,7 +493,7 @@ Each iteration rebinds every unpacked name, so an arm the latest attempt left ab
 Subgraphs, branches, and loops
 ------------------------------
 
-Calling a graph inside another graph places it as a subgraph, which runs as a child graph process:
+Call one graph from another to reuse a workflow:
 
 .. code:: python
 
@@ -515,9 +502,8 @@ Calling a graph inside another graph places it as a subgraph, which runs as a ch
         inner = multiply_add(x=x, y=y, z=z)
         return add(x=inner, y=x)
 
-An ``if`` tests a bound name, a field, or a task call.
-The intermediate representation holds both arms; at runtime, only the selected arm runs, as a child graph process.
-With an ``else``, both arms bind the same name to values of the same type:
+Use ``if`` to choose which tasks run.
+With an ``else``, assign to the same name in both branches:
 
 .. code:: python
 
@@ -540,9 +526,9 @@ Without an ``else``, the arm rebinds a name bound before the ``if``; when the te
             total = add(x=total, y=10)
         return total
 
-Each arm holds one statement: an assignment of a call, an assignment of a name bound earlier, such as ``chosen = first``, which runs no task, an assignment of one field of those, such as ``chosen = pair.sum``, an assignment of a whole namespace, such as ``chosen = pair``, a ``while`` loop that rebinds one name bound before the ``if``, or another ``if``, such as an ``elif``, whose arms follow the same rules.
-Whole-namespace arms on both sides must share the same fields.
-The branch reserves the name ``condition`` for its test, so the arms cannot read a value of that name.
+Each branch contains one statement: an assignment, a ``while`` loop, or another ``if``.
+When choosing between two namespaces, use namespaces with the same fields.
+Do not use the reserved name ``condition`` inside a branch.
 
 A ``while`` tests a bound name or a task call before every iteration.
 The body rebinds names bound before the loop, with task calls, ``if`` branches, or nested ``while`` loops.
@@ -566,8 +552,7 @@ A tested name must be rebound in the body; a tested call runs again after every 
         return x
 
 ``while`` takes no ``else``.
-Each iteration runs as a numbered child graph process.
-A loop that never runs leaves its names at their values from before the loop, as in Python.
+If the loop never runs, its variables keep their initial values.
 A loop still running after 1000 iterations fails the graph process.
 
 Provenance
@@ -590,63 +575,19 @@ Values a task computes but does not return leave no trace in the provenance grap
 
 .. _topics:workflows:graphs:inspecting:
 
-Inspecting the intermediate representation
-------------------------------------------
+Checking a graph before launch
+------------------------------
 
-``multiply_add.build()`` returns the intermediate representation without running any task.
-Errors in the graph source surface here, before launch.
-
-``to_dict()`` returns it as a JSON-serializable ``dict``, and ``GraphIR.from_dict`` reads it back.
-The ``payload`` of each task holds its pickled copy, see :ref:`topics:workflows:graphs:where_to_define`.
-
-.. dropdown:: JSON for ``multiply_add``, abridged
-
-    .. code:: json
-
-        {
-          "identifier": "my_module:multiply_add",
-          "tasks": [
-            {
-              "name": "multiply",
-              "kind": "process",
-              "spec": {"identifier": "multiply", "executor": {"module": "my_module", "name": "multiply", "payload": "..."}}
-            },
-            {
-              "name": "add",
-              "kind": "process",
-              "spec": {"identifier": "add", "executor": {"module": "my_module", "name": "add", "payload": "..."}}
-            }
-          ],
-          "dependencies": [{"source": "multiply", "target": "add", "source_port": "result", "target_port": "x"}],
-          "inputs": {"x": [["multiply", "x"]], "y": [["multiply", "y"]], "z": [["add", "y"]]},
-          "outputs": {"result": {"task": "add", "port": "result"}}
-        }
-
-:py:func:`~aiida.engine.processes.graphs.viz.to_mermaid` returns Mermaid flowchart source, which any Mermaid renderer draws, such as `mermaid.live <https://mermaid.live>`_.
-
-.. dropdown:: Mermaid source for ``multiply_add``
-
-    .. code:: text
-
-        flowchart TD
-            in__x{{x}}
-            in__x -->|x| multiply
-            in__y{{y}}
-            in__y -->|y| multiply
-            in__z{{z}}
-            in__z -->|y| add
-            multiply["multiply"]
-            add["add"]
-            multiply -->|result -> x| add
-            out__result[/result/]
-            add -->|result| out__result
+Call ``multiply_add.build()`` to check the graph without running any tasks.
+Pass the result to :py:func:`~aiida.engine.processes.graphs.viz.to_mermaid` to draw it with a `Mermaid renderer <https://mermaid.live>`_.
+See :ref:`internal_architecture:graphs` for how AiiDA represents graphs internally.
 
 Failures and restarts
 ---------------------
 
 Tasks that depend on a failed task never start; independent tasks still run, and the graph then exits with ``ERROR_TASK_FAILED``.
 A declared ``Result`` failure is not a failure in this sense: the child exits with the declared status, the graph branches on it, and the graph itself can exit cleanly; see :ref:`topics:workflows:graphs:declared_failures`.
-The graph checkpoint records dispatched and finished tasks and loop iterations, so a restarted graph does not run finished work again.
+A graph that resumes after an interruption does not rerun finished work.
 Caching applies to tasks as to any other process.
 
 Known limitations
