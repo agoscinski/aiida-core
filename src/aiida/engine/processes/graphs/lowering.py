@@ -266,6 +266,17 @@ class _Reference:
         return required_declaration(self.contract) if isinstance(self.contract, LeafType) else self.contract
 
 
+_ProcessHandle: t.TypeAlias = FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle
+
+
+@dataclass(frozen=True)
+class _ProcessCallTarget:
+    """A task or subgraph resolved at build time, before binding its arguments."""
+
+    name: str
+    handle: _ProcessHandle
+
+
 _Value: t.TypeAlias = _Reference | Literal
 _CallInput: t.TypeAlias = _Value | dict[str, object] | None
 _CapturedValue: t.TypeAlias = 'Scalar | dict[str, _CapturedValue]'
@@ -1142,76 +1153,43 @@ def _lower_region_body(state: _LoweringState, outputs: dict[str, _Reference]) ->
     )
 
 
-def _call_target_name(state: _LoweringState, expression: ast.expr) -> str:
-    """Return the name of a direct call site, rejecting shadowed or indirect calls."""
-    if not isinstance(expression, ast.Call):
-        msg = (
-            'calls resolve by module-level name to importable declarations; '
-            + 'call tasks and graphs by their plain names instead'
-        )
-        _reject(state, node=expression, reason=msg)
-    if isinstance(expression.func, ast.Name):
-        if state.has_name(expression.func.id):
-            msg = (
-                'a name cannot be both a wire and a declaration; '
-                + f'{expression.func.id!r} is also used as a result name; rename one of them instead'
-            )
-            _reject(state, node=expression, reason=msg)
-        return expression.func.id
-    if isinstance(expression.func, ast.Attribute):
-        return _dotted_name(state, expression=expression)
-    msg = (
-        'calls resolve by module-level name to importable declarations; '
-        + 'call tasks and graphs by their plain names instead'
-    )
-    _reject(state, node=expression, reason=msg)
-
-
-def _split_dotted(expression: ast.Call) -> tuple[str, list[str]] | None:
-    """Split a dotted call target into its base name and attributes, innermost first."""
-    if not isinstance(expression.func, ast.Attribute):
-        return None
-    node: ast.expr = expression.func
+def _split_dotted(expression: ast.Attribute) -> tuple[str, list[str]] | None:
+    """Split a dotted expression into its base name and attributes in lookup order."""
+    node: ast.expr = expression
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
         node = node.value
     if not isinstance(node, ast.Name):
         return None
+    parts.reverse()
     return node.id, parts
 
 
-def _dotted_name(state: _LoweringState, expression: ast.Call) -> str:
-    """Return the last attribute of a dotted call target like `my_module.add`."""
-    split = _split_dotted(expression)
-    if split is None:
+def _bind_callable(state: _LoweringState, expression: ast.expr) -> _ProcessCallTarget:
+    """Resolve an importable declaration without binding its call arguments."""
+    namespace = state.definition.function.__globals__
+    if isinstance(expression, ast.Name):
+        base = expression.id
+        parts: list[str] = []
+    elif isinstance(expression, ast.Attribute) and (dotted := _split_dotted(expression)) is not None:
+        base, parts = dotted
+    else:
         msg = (
             'calls resolve by module-level name to importable declarations; '
             + 'call tasks and graphs by their plain names instead'
         )
         _reject(state, node=expression, reason=msg)
-    base, parts = split
-    if state.has_name(base):
+    if state.has_name(base) or base in state.locals:
         msg = (
             'a name cannot be both a wire and a declaration; '
             + f'{base!r} is also used as a result name; rename one of them instead'
         )
         _reject(state, node=expression, reason=msg)
-    return parts[0]
-
-
-def _registered_target(
-    state: _LoweringState, expression: ast.expr, name: str
-) -> FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle | GraphHandle:
-    """Return the task handle or graph behind a call target."""
-    namespace = state.definition.function.__globals__
-    label = name
-    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute):
-        target, label = _resolve_dotted(state, expression=expression)
-    else:
-        target = namespace.get(name)
+    label = '.'.join([base, *parts])
+    target = _resolve_dotted(state, expression, base=base, parts=parts, label=label) if parts else namespace.get(base)
     if isinstance(target, (FunctionTaskHandle, CalcJobTaskHandle, WorkChainTaskHandle, GraphHandle)):
-        return target
+        return _ProcessCallTarget(name=parts[-1] if parts else base, handle=target)
     if target is None and label in vars(builtins):
         msg = (
             'built-ins run as plain Python with no record kept; '
@@ -1228,16 +1206,11 @@ def _registered_target(
     _reject(state, node=expression, reason=msg)
 
 
-def _resolve_dotted(state: _LoweringState, expression: ast.Call) -> tuple[t.Any, str]:
-    """Resolve a dotted call target through modules, returning the declaration and its path."""
-    split = _split_dotted(expression)
-    assert split is not None, 'dotted targets are validated before resolution'
-    base, parts = split
-    namespace = state.definition.function.__globals__
-    dotted = '.'.join([base, *reversed(parts)])
-    target = namespace.get(base)
+def _resolve_dotted(state: _LoweringState, expression: ast.expr, *, base: str, parts: list[str], label: str) -> object:
+    """Resolve a dotted declaration starting from a module in the global scope."""
+    target = state.definition.function.__globals__.get(base)
     if target is None:
-        msg = 'calls must name an importable declaration; ' + f'unknown name {dotted!r}; check the spelling instead'
+        msg = 'calls must name an importable declaration; ' + f'unknown name {label!r}; check the spelling instead'
         _reject(state, node=expression, reason=msg)
     if not inspect.ismodule(target):
         msg = (
@@ -1245,12 +1218,12 @@ def _resolve_dotted(state: _LoweringState, expression: ast.Call) -> tuple[t.Any,
             + f'{base!r} is not a module; import the module instead'
         )
         _reject(state, node=expression, reason=msg)
-    for attr in reversed(parts):
+    for attr in parts:
         target = getattr(target, attr, None)
         if target is None:
-            msg = 'calls must name an importable declaration; ' + f'unknown name {dotted!r}; check the spelling instead'
+            msg = 'calls must name an importable declaration; ' + f'unknown name {label!r}; check the spelling instead'
             _reject(state, node=expression, reason=msg)
-    return target, dotted
+    return target
 
 
 def _claim_name(state: _LoweringState, name: str) -> str:
@@ -1309,8 +1282,8 @@ def _solved_spec(
 
 def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
     """Add a process step after lowering the expressions that supply its inputs."""
-    name = _call_target_name(state, expression=source)
-    handle = _registered_target(state, expression=source, name=name)
+    callable_target = _bind_callable(state, source.func)
+    name, handle = callable_target.name, callable_target.handle
     if state.deferred is not None:
         msg = (
             'deferred operands and branches run only when selected, so a call inside one would '
@@ -1751,7 +1724,7 @@ def _lower_call_expression(state: _LoweringState, inputs: _ExpressionInputs, sou
             and state.definition.function.__globals__.get(parent.id, int) is int
         ):
             return _lower_member_call(state, inputs, source, source.func, on_int_type=True)
-        split = _split_dotted(source)
+        split = _split_dotted(source.func)
         if split is None or (
             split[0] in state.locals
             or (state.has_name(split[0]) and not inspect.ismodule(state.definition.function.__globals__.get(split[0])))
