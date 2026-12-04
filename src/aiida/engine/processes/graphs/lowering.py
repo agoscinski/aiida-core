@@ -111,7 +111,6 @@ from aiida.engine.processes.graphs.tasks import (
     PortDeclarationMapping,
     WorkChainTaskHandle,
     _build_task,
-    _typevar_solution,
 )
 from aiida.engine.processes.ports import _node_type
 from aiida.engine.processes.workchains.workchain import WorkChain
@@ -1438,20 +1437,15 @@ def _wired_type(argument: _CallInput) -> type | None:
     return mapped[0] if len(mapped) == 1 else None
 
 
-def _solved_spec(
-    target: FunctionTaskHandle[t.Any, t.Any] | CalcJobTaskHandle | WorkChainTaskHandle,
-    arguments: Mapping[str, _CallInput],
-    *,
-    spec: TaskIR,
-    result_port: str,
-) -> TaskIR:
+def _solved_spec(spec: TaskIR, arguments: Mapping[str, _CallInput]) -> TaskIR:
     """Solve a generic result from the types of the supplied arguments."""
-    typevars, output_var = _typevar_solution(target)
+    output_var = spec.typevar_output
+    result_port = spec.result_port
     if output_var is None or not result_port:
         return spec
     kinds: list[type] = []
     tainted = False
-    for name in typevars.get(output_var, []):
+    for name in spec.typevar_inputs.get(output_var, []):
         if name not in arguments:
             continue
         kind = _wired_type(arguments[name])
@@ -1495,7 +1489,7 @@ def _lower_process_call(state: _LoweringState, source: ast.Call) -> _Reference:
         _reject(state, node=source, reason=msg)
     if not isinstance(handle, GraphHandle):
         assert isinstance(target, TaskIR)
-        target = _solved_spec(handle, values, spec=target, result_port=target.result_port)
+        target = _solved_spec(target, values)
     if isinstance(target, GraphIR):
         state.tasks.append(GraphCall(name=instance, inputs=given, body=target))
     else:
