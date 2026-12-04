@@ -21,7 +21,7 @@ import typing as t
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, partial
 
 from typing_extensions import assert_never
 
@@ -29,6 +29,7 @@ from aiida.common.exceptions import GraphRuntimeError, GraphTypeCheckError
 from aiida.engine.processes.graphs.inputs import _at
 from aiida.engine.processes.graphs.port_declarations import LeafType, NamespaceType, ValueType, value_type_at
 from aiida.engine.processes.graphs.python_operations import (
+    IterationBudget,
     execute_operation,
     iteration_rows,
     iteration_types,
@@ -969,6 +970,11 @@ def load_expression(data: object) -> ValueExpr:
 
 def evaluate_expression(expression: ValueExpr, scope: Mapping[str, object]) -> object:
     """Evaluate an expression against already-bound step inputs."""
+    return _evaluate_expression(expression, scope, IterationBudget())
+
+
+def _evaluate_expression(expression: ValueExpr, scope: Mapping[str, object], budget: IterationBudget) -> object:
+    evaluate = partial(_evaluate_expression, budget=budget)
     if isinstance(expression, Literal):
         return expression.value
     if isinstance(expression, Reference):
@@ -980,37 +986,37 @@ def evaluate_expression(expression: ValueExpr, scope: Mapping[str, object]) -> o
     if isinstance(expression, BinaryOperation):
         return _evaluate_binary(
             expression.operation,
-            evaluate_expression(expression.left, scope),
-            evaluate_expression(expression.right, scope),
+            evaluate(expression.left, scope),
+            evaluate(expression.right, scope),
         )
     if isinstance(expression, UnaryOperation):
-        return _evaluate_unary(expression.operation, evaluate_expression(expression.operand, scope))
+        return _evaluate_unary(expression.operation, evaluate(expression.operand, scope))
     if isinstance(expression, Comparison):
         return _evaluate_comparison(
             expression.operation,
-            evaluate_expression(expression.left, scope),
-            evaluate_expression(expression.right, scope),
+            evaluate(expression.left, scope),
+            evaluate(expression.right, scope),
         )
     if isinstance(expression, ComparisonChain):
-        previous = evaluate_expression(expression.operands[0], scope)
+        previous = evaluate(expression.operands[0], scope)
         for operation, operand in zip(expression.operations, expression.operands[1:]):
-            following = evaluate_expression(operand, scope)
+            following = evaluate(operand, scope)
             if not _evaluate_comparison(operation, previous, following):
                 return False
             previous = following
         return True
     if isinstance(expression, NotOperation):
-        return not _strict_bool_value(evaluate_expression(expression.operand, scope))
+        return not _strict_bool_value(evaluate(expression.operand, scope))
     if isinstance(expression, BooleanOperation):
-        left = _strict_bool_value(evaluate_expression(expression.left, scope))
+        left = _strict_bool_value(evaluate(expression.left, scope))
         if expression.operation is BooleanOperator.AND and not left:
             return False
         if expression.operation is BooleanOperator.OR and left:
             return True
-        return _strict_bool_value(evaluate_expression(expression.right, scope))
+        return _strict_bool_value(evaluate(expression.right, scope))
     if isinstance(expression, Conditional):
-        taken = _strict_bool_value(evaluate_expression(expression.condition, scope))
-        value = evaluate_expression(expression.body if taken else expression.orelse, scope)
+        taken = _strict_bool_value(evaluate(expression.condition, scope))
+        value = evaluate(expression.body if taken else expression.orelse, scope)
         kind = _SCALAR_TYPES.get(type(value), type(value))
         if kind in (int, float):
             return _number(value)
@@ -1022,13 +1028,11 @@ def evaluate_expression(expression: ValueExpr, scope: Mapping[str, object]) -> o
         spec = _member_spec(expression.receiver_type, expression.member)
         prefix: tuple[object, ...] = ()
         if expression.receiver is not None:
-            receiver = _member_value(
-                evaluate_expression(expression.receiver, scope), _NATIVE_TYPES[expression.receiver_type]
-            )
+            receiver = _member_value(evaluate(expression.receiver, scope), _NATIVE_TYPES[expression.receiver_type])
             if not spec.on_type:
                 prefix = (receiver,)
         arguments = {
-            name: _member_value(evaluate_expression(value, scope), spec.parameter_types[name])
+            name: _member_value(evaluate(value, scope), spec.parameter_types[name])
             for name, value in expression.arguments.items()
         }
         parameters = list(spec.signature.parameters.values())
@@ -1049,13 +1053,11 @@ def evaluate_expression(expression: ValueExpr, scope: Mapping[str, object]) -> o
             msg = f'member `{expression.receiver_type.value}.{expression.member}` failed: {exception}'
             raise GraphRuntimeError(msg) from exception
     if isinstance(expression, Comprehension):
-        return _evaluate_comprehension(expression, scope)
+        return _evaluate_comprehension(expression, scope, budget)
     if isinstance(expression, Application):
-        return execute_operation(
-            expression.name, tuple(evaluate_expression(item, scope) for item in expression.operands)
-        )
+        return execute_operation(expression.name, tuple(evaluate(item, scope) for item in expression.operands))
     if isinstance(expression, FormatValue):
-        value = evaluate_expression(expression.operand, scope)
+        value = evaluate(expression.operand, scope)
         kind = _SCALAR_TYPES.get(type(value), type(value))
         if kind in (int, float):
             value = _number(value)
@@ -1071,25 +1073,29 @@ def evaluate_expression(expression: ValueExpr, scope: Mapping[str, object]) -> o
             msg = f'f-string formatting failed: {exception}'
             raise GraphRuntimeError(msg) from exception
     if isinstance(expression, MemberAccess):
-        receiver = _member_value(evaluate_expression(expression.receiver, scope), int)
+        receiver = _member_value(evaluate(expression.receiver, scope), int)
         return getattr(receiver, expression.member)
     assert_never(expression)
 
 
-def _evaluate_comprehension(expression: Comprehension, scope: Mapping[str, object]) -> list[object] | dict[str, object]:
-    source = evaluate_expression(expression.source, scope)
+def _evaluate_comprehension(
+    expression: Comprehension, scope: Mapping[str, object], budget: IterationBudget
+) -> list[object] | dict[str, object]:
+    evaluate = partial(_evaluate_expression, budget=budget)
+    source = evaluate(expression.source, scope)
     result_list: list[object] = []
     result_dict: dict[str, object] = {}
     local = dict(scope)
     for row in iteration_rows(source):
+        budget.consume()
         local.update(zip(expression.slots, row, strict=True))
-        if not all(_strict_bool_value(evaluate_expression(item, local)) for item in expression.filters):
+        if not all(_strict_bool_value(evaluate(item, local)) for item in expression.filters):
             continue
         if expression.key is None:
-            result_list.append(evaluate_expression(expression.value, local))
+            result_list.append(evaluate(expression.value, local))
         else:
-            key = t.cast(str, _member_value(evaluate_expression(expression.key, local), str))
-            result_dict[key] = evaluate_expression(expression.value, local)
+            key = t.cast(str, _member_value(evaluate(expression.key, local), str))
+            result_dict[key] = evaluate(expression.value, local)
     return result_list if expression.key is None else result_dict
 
 

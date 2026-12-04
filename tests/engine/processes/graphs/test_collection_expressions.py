@@ -16,6 +16,7 @@ import pytest
 from aiida import orm
 from aiida.common.exceptions import GraphLanguageError, GraphRuntimeError, GraphTypeCheckError, GraphValidationError
 from aiida.engine import Forward, _checkpoint_pickle, graph, run_get_node, task
+from aiida.engine.processes.graphs import python_operations
 from aiida.engine.processes.graphs.expressions import MemberCall
 from aiida.engine.processes.graphs.ir import ExprStep, GraphIR
 from aiida.engine.processes.graphs.lowering import GraphHandle
@@ -283,3 +284,18 @@ def unpack() -> int:
 def test_scalar_comprehension_rejects_tuple_target() -> None:
     with pytest.raises(GraphLanguageError, match='targets must match'):
         unpack.build()
+
+
+@graph
+def nested() -> int:
+    return total(values=[sum([inner - outer for inner in range(3)]) for outer in range(2)])
+
+
+def test_nested_comprehensions_share_iteration_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    template = nested.build()
+    monkeypatch.setattr(python_operations, '_ITERATION_LIMIT', 7)
+    with pytest.raises(GraphRuntimeError, match='comprehension budget of 7'):
+        GraphRun(template).step()
+    monkeypatch.setattr(python_operations, '_ITERATION_LIMIT', 8)
+    [pending] = GraphRun(template).step().starts
+    assert pending.inputs == {'values': [3, 0]}

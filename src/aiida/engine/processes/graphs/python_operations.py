@@ -290,6 +290,19 @@ def _check_iteration_size(size: int) -> None:
         raise GraphRuntimeError(msg)
 
 
+class IterationBudget:
+    """Bound the total number of comprehension rows visited in one evaluation."""
+
+    def __init__(self) -> None:
+        self.remaining = _ITERATION_LIMIT
+
+    def consume(self) -> None:
+        if self.remaining == 0:
+            msg = f'expression exceeded its comprehension budget of {_ITERATION_LIMIT} iterations.'
+            raise GraphRuntimeError(msg)
+        self.remaining -= 1
+
+
 def iteration_rows(value: object) -> t.Iterator[tuple[object, ...]]:
     """Yield only members of supported Python collections."""
     if type(value) is MappingItems:
