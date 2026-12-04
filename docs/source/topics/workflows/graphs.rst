@@ -69,7 +69,8 @@ The graph body supports:
 * ``.key`` or ``['key']`` to select an output of a multi-output call or a field of a namespace input; ``.result`` on a single-output call is optional.
 * ``a, b = task(...)`` to bind every output of a multi-output call, in declaration order, outside branches; loop bodies rebind unpacked names the same way.
 * Calls through an imported module, such as ``my_module.add(...)``.
-* ``dict`` literals with string keys as arguments: for namespace ports, such as ``nodes={'text': text}``, and for ``dict`` ports when every value is a literal.
+* Dictionary displays with string keys as arguments.
+  Namespace ports require literal keys, such as ``nodes={'text': text}``, while ``dict``-valued ports can take computed entries.
 * ``**bundle`` to spread a namespace-typed name across the ports of a call, see :ref:`topics:workflows:graphs:spreading`.
 * A docstring as the first statement.
 

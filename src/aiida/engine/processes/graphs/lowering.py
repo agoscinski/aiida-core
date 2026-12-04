@@ -1537,22 +1537,8 @@ def _lower_input(
         try:
             value = ast.literal_eval(expression)
         except (ValueError, TypeError):
-            for key, item in zip(expression.keys, expression.values, strict=True):
-                try:
-                    ast.literal_eval(item)
-                except (ValueError, TypeError):
-                    name = f' `{key.value}`' if isinstance(key, ast.Constant) and isinstance(key.value, str) else ''
-                    msg = (
-                        'dictionary syntax for fixed namespaces must be known before anything runs; '
-                        + f'dictionary entry{name} must be a literal value; '
-                        + 'compute it in a task or pass the whole mapping instead'
-                    )
-                    _reject(state, node=item, reason=msg)
-            msg = (
-                'a mapping here either spells out fixed inputs or points at a whole input, nothing in between; '
-                + 'dictionary-valued ports require a literal value or a reference to the whole port'
-            )
-            _reject(state, node=expression, reason=msg)
+            yield path, _lower_value(state, expression, allow_call=True)
+            return
         try:
             checked = json_default(value)
         except GraphTypeCheckError:

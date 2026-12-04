@@ -232,6 +232,11 @@ def total(values: list[int]) -> int:
     return sum(values)
 
 
+@task
+def lookup(values: dict[str, int]) -> int:
+    return values['x']
+
+
 @graph
 def forwarded(bundle: t.Annotated[t.Any, Forward(total)]) -> int:
     return total(**bundle)
@@ -253,3 +258,15 @@ def wrong_member(text: str) -> int:
 def test_expression_collection_edge_checks_members() -> None:
     with pytest.raises(GraphTypeCheckError, match=r'members.*`str` cannot feed `int`'):
         wrong_member.build()
+
+
+@graph
+def direct(value: int) -> int:
+    return lookup(values={'x': value + 1})
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_computed_dict_can_bind_directly_to_leaf() -> None:
+    outputs, node = run_get_node(direct, value=3)
+    assert node.is_finished_ok
+    assert outputs['result'].value == 4
