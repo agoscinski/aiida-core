@@ -19,6 +19,7 @@ import typing as t
 import pytest
 
 from aiida.common.exceptions import GraphTypeCheckError
+from aiida.engine.processes.generic.ports import UNSPECIFIED
 from aiida.engine.processes.graphs.port_declarations import (
     LeafPortDeclaration,
     LeafType,
@@ -31,6 +32,7 @@ from aiida.engine.processes.graphs.port_declarations import (
 )
 from aiida.orm import Int
 from aiida.orm.nodes.data.container import DataDict, DataList
+from tests.engine.processes.graphs.programs.structured_outputs import DefaultedOutput
 
 
 def test_typed_list_records_element() -> None:
@@ -72,12 +74,10 @@ def test_non_str_dict_key_carries_no_element() -> None:
     assert declaration.element is None
 
 
-def test_top_level_union_carries_no_element() -> None:
-    declaration = declaration_for_annotation(list[int] | None)
-    assert isinstance(declaration, LeafPortDeclaration)
-    assert declaration.types is not None
-    assert list in declaration.types and type(None) in declaration.types
-    assert declaration.element is None
+def test_nullable_collections_keep_member_types() -> None:
+    nullable = LeafPortDeclaration(types=(list, type(None)), element=LeafPortDeclaration(types=(int,)))
+    assert declaration_for_annotation(list[int] | None) == nullable
+    assert declaration_for_annotation(list[list[int] | None]) == LeafPortDeclaration(types=(list,), element=nullable)
 
 
 def test_element_projects_and_restores_at_boundaries() -> None:
@@ -118,3 +118,22 @@ def test_namespace_declaration_round_trip_with_elements() -> None:
     )
     assert load_declaration(dump_declaration(declaration)) == declaration
     assert value_type_of(declaration).select('numbers') == LeafType(types=(list,), element=LeafType(types=(int,)))
+
+
+@pytest.mark.parametrize('annotation', [DataList[Int] | int, list[DataDict[Int] | int]])
+def test_orm_collection_cannot_hide_in_union(annotation: object) -> None:
+    with pytest.raises(GraphTypeCheckError, match='Declare graph collections with'):
+        declaration_for_annotation(annotation)
+
+
+def test_collection_union_retains_outer_types() -> None:
+    union = LeafPortDeclaration(types=(list, str))
+    assert declaration_for_annotation(list[int] | str) == union
+    assert declaration_for_annotation(list[list[int] | str]) == LeafPortDeclaration(types=(list,), element=union)
+
+
+def test_collection_member_defaults_are_not_evaluated() -> None:
+    declaration = declaration_for_annotation(list[DefaultedOutput])
+    assert isinstance(declaration, LeafPortDeclaration)
+    assert isinstance(declaration.element, PortNamespaceDeclaration)
+    assert declaration.element.select('value').default is UNSPECIFIED

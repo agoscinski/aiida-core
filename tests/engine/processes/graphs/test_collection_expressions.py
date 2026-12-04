@@ -20,7 +20,7 @@ from aiida.engine.processes.graphs.ir import ExprStep, GraphIR
 from aiida.engine.processes.graphs.lowering import GraphHandle
 from aiida.engine.processes.graphs.run import GraphRun
 from aiida.engine.processes.persistence import CheckpointPayload
-from tests.engine.processes.graphs.programs import calls, collection_expressions
+from tests.engine.processes.graphs.programs import calls, collection_expressions, parameters
 from tests.engine.processes.graphs.programs.results import DivisionErrors, InputErrors
 
 pytestmark = pytest.mark.presto
@@ -94,6 +94,12 @@ def test_collection_input_validates_nested_members() -> None:
 def test_native_collection_input_validates_members(value: object, kind: str) -> None:
     with pytest.raises(GraphValidationError, match=rf'values\[0\]: expected int, got {kind}'):
         run_get_node(collection_expressions.reverse, values=[value])
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_nullable_collection_still_validates_members() -> None:
+    with pytest.raises(GraphValidationError, match=r'values\[0\]: expected int, got str'):
+        run_get_node(parameters.optional_collection, values=['bad'])
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')

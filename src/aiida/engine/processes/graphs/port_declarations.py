@@ -21,7 +21,7 @@ from aiida.common.exceptions import GraphLanguageError, GraphTypeCheckError
 from aiida.common.loaders import get_object_loader
 from aiida.engine.processes.generic.ports import UNSPECIFIED
 from aiida.engine.processes.port_model import _fields_of, _namespace_value, _port_field, _without_marks
-from aiida.engine.processes.ports import _infer_node_types, _infer_runtime_types
+from aiida.engine.processes.ports import _infer_node_types, _infer_runtime_types, _is_union
 from aiida.orm.nodes.data.container import DataDict, DataList
 from aiida.orm.nodes.data.data import Data
 
@@ -340,15 +340,18 @@ def _forwarded_declaration(
     return _without_excluded(declaration, exclude)
 
 
-def _element_declaration(annotation: t.Any, *, include_defaults: bool) -> PortDeclaration | None:
-    """Return the member contract of a `list[T]` or `dict[str, T]` declaration, if any."""
-    bare = _without_marks(annotation)
-    origin = t.get_origin(bare)
-    arguments = t.get_args(bare)
-    if origin is list and len(arguments) == 1:
-        return declaration_for_annotation(arguments[0], include_defaults=include_defaults)
-    if origin is dict and len(arguments) == 2 and arguments[0] is str:
-        return declaration_for_annotation(arguments[1], include_defaults=include_defaults)
+def _element_declaration(alternatives: tuple[object, ...]) -> PortDeclaration | None:
+    """Extract the member contract of a possibly nullable collection."""
+    concrete = [item for item in alternatives if item is not type(None)]
+    if len(concrete) != 1:
+        # One member contract cannot describe different whole-value alternatives.
+        return None
+    [collection] = concrete
+    arguments = t.get_args(collection)
+    if t.get_origin(collection) is list and len(arguments) == 1:
+        return declaration_for_annotation(arguments[0], include_defaults=False)
+    if t.get_origin(collection) is dict and len(arguments) == 2 and arguments[0] is str:
+        return declaration_for_annotation(arguments[1], include_defaults=False)
     return None
 
 
@@ -384,13 +387,16 @@ def declaration_for_annotation(
     annotation = _expanded_annotation(annotation)
     fields = _fields_of(annotation)
     if fields is None:
-        if t.get_origin(annotation) in (DataList, DataDict):
+        alternatives = (
+            tuple(_without_marks(item) for item in t.get_args(annotation)) if _is_union(annotation) else (annotation,)
+        )
+        if any(t.get_origin(item) in (DataList, DataDict) for item in alternatives):
             msg = 'Declare graph collections with `list[T]` or `dict[str, T]`, not parameterized ORM containers.'
             raise GraphTypeCheckError(msg)
         inferred = _infer_runtime_types(annotation)
         return LeafPortDeclaration(
             types=inferred or None,
-            element=_element_declaration(annotation, include_defaults=include_defaults),
+            element=_element_declaration(alternatives),
             required=required,
             default=default,
             help=resolved_help,
