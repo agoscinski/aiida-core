@@ -384,7 +384,20 @@ class CallSiteModifiers:
         raise GraphError(msg)
 
 
-class FunctionTaskHandle(CallSiteModifiers, t.Generic[P, R]):
+class TaskCallSiteModifiers(CallSiteModifiers):
+    """Graph-source modifiers for task declarations."""
+
+    def catch(self) -> Self:
+        """Expose declared failure outputs with ``task.catch()(...)`` in a graph body.
+
+        :return: The declaration with failure capture requested for one invocation.
+        :raises GraphError: If called outside graph source.
+        """
+        msg = '`catch()` is only available in a `@graph` body.'
+        raise GraphError(msg)
+
+
+class FunctionTaskHandle(TaskCallSiteModifiers, t.Generic[P, R]):
     """A callable process function carrying its graph declaration."""
 
     is_process_function: t.ClassVar[bool] = True
@@ -462,7 +475,7 @@ class FunctionTaskHandle(CallSiteModifiers, t.Generic[P, R]):
         return self._function.recreate_from(*args, **kwargs)
 
 
-class CalcJobTaskHandle(CallSiteModifiers):
+class CalcJobTaskHandle(TaskCallSiteModifiers):
     """A `CalcJob` subclass carrying its graph declaration, launched with metadata for each call site."""
 
     is_process_function: t.ClassVar[bool] = False
@@ -516,7 +529,7 @@ class CalcJobTaskHandle(CallSiteModifiers):
         return self._process_class.spec()
 
 
-class WorkChainTaskHandle(CallSiteModifiers):
+class WorkChainTaskHandle(TaskCallSiteModifiers):
     """A `WorkChain` subclass paired with its graph port declaration."""
 
     is_process_function: t.ClassVar[bool] = False
