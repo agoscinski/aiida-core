@@ -504,3 +504,10 @@ def test_expression_alias_preserves_readonly() -> None:
             ),
             identifier='test:expression-readonly',
         )
+
+
+def test_generated_step_names_reserve_pending_names() -> None:
+    template = expressions.expression_name_collision.build()
+    assert template.step_names == ('expression', 'expression_2_2', 'expression_2', 'add')
+    [evaluation] = [step for step in template.steps if step.name == 'expression_2']
+    assert template.predecessors(evaluation.name) == {'expression', 'expression_2_2'}

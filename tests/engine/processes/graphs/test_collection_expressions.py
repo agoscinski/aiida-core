@@ -273,3 +273,13 @@ def test_computed_dict_can_bind_directly_to_leaf() -> None:
     outputs, node = run_get_node(direct, value=3)
     assert node.is_finished_ok
     assert outputs['result'].value == 4
+
+
+@graph
+def unpack() -> int:
+    return total(values=[item for (item,) in range(2)])
+
+
+def test_scalar_comprehension_rejects_tuple_target() -> None:
+    with pytest.raises(GraphLanguageError, match='targets must match'):
+        unpack.build()

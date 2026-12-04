@@ -21,7 +21,6 @@ import functools
 import inspect
 import textwrap
 import typing as t
-from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from types import UnionType
@@ -322,7 +321,8 @@ class _LoweringState:
     dependencies: list[Dependency] = field(default_factory=list)
     input_declarations: dict[str, PortDeclaration] = field(default_factory=dict)
     _names: dict[str, _Reference] = field(default_factory=dict)
-    used: Counter[str] = field(default_factory=Counter)
+    used: set[str] = field(default_factory=set)
+    name_counts: dict[str, int] = field(default_factory=dict)
     locals: Mapping[str, _Operand] = field(default_factory=dict)
     deferred: ast.expr | None = None
     enclosing: _LoweringState | None = None
@@ -1267,14 +1267,13 @@ def _resolve_dotted(state: _LoweringState, expression: ast.Call) -> tuple[t.Any,
 
 def _claim_name(state: _LoweringState, name: str) -> str:
     """Return a step name unused in this graph body."""
-    state.used[name] += 1
-    count = state.used[name]
-    taken: set[str] = {step.name for step in state.steps}
+    count = state.name_counts.get(name, 0) + 1
     instance = name if count == 1 else f'{name}_{count}'
-    while instance in taken:
+    while instance in state.used:
         count += 1
         instance = f'{name}_{count}'
-    state.used[name] = count
+    state.name_counts[name] = count
+    state.used.add(instance)
     return instance
 
 
@@ -1949,7 +1948,7 @@ def _lower_comprehension(
         types = iteration_types(iterable.value_type)
     except GraphTypeCheckError as exception:
         _reject(state, node=generator.iter, reason=str(exception))
-    if len(types) != len(names) or len(set(names)) != len(names):
+    if (len(types) > 1) != isinstance(target, ast.Tuple) or len(types) != len(names) or len(set(names)) != len(names):
         _reject(state, node=target, reason='comprehension targets must match the iteration member type')
     slots = tuple(f'local_{source.lineno}_{source.col_offset}_{index}' for index in range(len(names)))
     bindings = {
@@ -2032,8 +2031,12 @@ def _select_field(
     port = value.port if isinstance(value, _Reference) else 'result'
     value_type = LeafType(types=(type(value.value),)) if isinstance(value, Literal) else value.value_type
     if not isinstance(value_type, NamespaceType):
-        graph_input = isinstance(value, _Reference) and value.step is None
-        if port == attr and not graph_input and not isinstance(value, Literal):
+        if (
+            isinstance(value, _Reference)
+            and value.step is not None
+            and isinstance(value.contract, LeafPortDeclaration)
+            and port == attr
+        ):
             return value
         if isinstance(node, ast.Attribute):
             try:
