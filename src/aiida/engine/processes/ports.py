@@ -548,7 +548,8 @@ def _infer_node_types(annotation: t.Any) -> tuple[t.Any, ...]:
     annotation = _without_marks(annotation)
     alternatives = t.get_args(annotation) if _is_union(annotation) else (annotation,)
     kinds = []
-    for alternative in alternatives:
+    for declared in alternatives:
+        alternative = _without_marks(declared)
         origin = t.get_origin(alternative)
         # Type arguments describe the contents, not the class of the stored node.
         kind = (
@@ -606,6 +607,7 @@ def _node_type(annotation: t.Any) -> t.Any | None:
 
 def _runtime_type(annotation: t.Any) -> t.Any | None:
     """Return the runtime type for one annotation, or None when it declares none."""
+    annotation = _without_marks(annotation)
     if annotation is t.Any:
         return None
     if t.get_origin(annotation) in (list, dict):

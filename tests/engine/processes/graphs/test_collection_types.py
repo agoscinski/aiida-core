@@ -30,7 +30,8 @@ from aiida.engine.processes.graphs.port_declarations import (
     required_declaration,
     value_type_of,
 )
-from aiida.orm import Int
+from aiida.engine.processes.ports import _infer_node_types
+from aiida.orm import Int, Str
 from aiida.orm.nodes.data.container import DataDict, DataList
 from tests.engine.processes.graphs.programs.structured_outputs import DefaultedOutput
 
@@ -137,3 +138,7 @@ def test_collection_member_defaults_are_not_evaluated() -> None:
     assert isinstance(declaration, LeafPortDeclaration)
     assert isinstance(declaration.element, PortNamespaceDeclaration)
     assert declaration.element.select('value').default is UNSPECIFIED
+
+
+def test_node_type_inference_preserves_annotated_union_alternative() -> None:
+    assert _infer_node_types(t.Annotated[int, 'annotation'] | str) == (Int, Str)
