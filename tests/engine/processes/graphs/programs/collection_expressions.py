@@ -172,7 +172,7 @@ def nested_members(values: list[dict[str, int]]) -> int:
 
 @task
 def string_collection() -> list[str]:
-    """Produce string members for an incompatible branch."""
+    """Produce string members for a branch whose other path supplies integers."""
     return ['bad']
 
 
@@ -199,7 +199,7 @@ def mismatched_branch(flag: bool, values: list[int]) -> int:
 
 
 @graph
-def mismatched_implicit_else(flag: bool, values: list[int]) -> int:
+def join_collection_implicit_else(flag: bool, values: list[int]) -> int:
     """The untaken arm keeps the actual type of the pre-branch binding."""
     if flag:
         values = string_collection()

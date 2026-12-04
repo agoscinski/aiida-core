@@ -108,8 +108,6 @@ def test_task_rejects_invalid_output_members() -> None:
 @pytest.mark.parametrize(
     ('declaration', 'message'),
     [
-        (collection_expressions.mismatched_branch, 'branch.*members.*incompatible'),
-        (collection_expressions.mismatched_implicit_else, 'branch.*members.*incompatible'),
         (collection_expressions.mismatched_loop, 'loop.*incompatible'),
         (collection_expressions.mismatched_loop_members, 'loop.*members.*incompatible'),
     ],
@@ -117,6 +115,19 @@ def test_task_rejects_invalid_output_members() -> None:
 def test_control_flow_rejects_incompatible_contracts(declaration: GraphHandle, message: str) -> None:
     with pytest.raises(GraphTypeCheckError, match=message):
         declaration.build()
+
+
+def test_branch_checks_joined_collection_member_at_consumer() -> None:
+    with pytest.raises(GraphTypeCheckError, match=r'dependency .* `int` or `str` cannot feed `int`'):
+        collection_expressions.mismatched_branch.build()
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+@pytest.mark.parametrize(('flag', 'length'), [(True, 1), (False, 2)])
+def test_branch_joins_collection_members_with_implicit_else(flag: bool, length: int) -> None:
+    outputs, node = run_get_node(collection_expressions.join_collection_implicit_else, flag=flag, values=[3, 4])
+    assert node.is_finished_ok
+    assert outputs['result'].value == length
 
 
 @pytest.mark.usefixtures('aiida_profile_clean')

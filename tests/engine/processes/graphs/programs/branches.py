@@ -221,10 +221,9 @@ def forward_extra_field(value: int) -> int:
     return read_sum(pair=produced)
 
 
-# rejected at lowering: both sides must agree on types.
 @graph
 def mismatched_type_branches(value: int, flag: bool) -> float:
-    """Return different types per side, rejected."""
+    """Only one alternative of the joined type fits the return annotation."""
     if flag:
         chosen = add(x=value, y=1)
     else:
@@ -338,10 +337,18 @@ def loop_arm_two_names(value: int, flag: bool) -> int:
     return total
 
 
-# rejected at lowering: branch outputs have incompatible types.
 @graph
 def alias_mismatched(value: int, label: str, flag: bool) -> int:
-    """Alias values of different types; arms must agree on types."""
+    """Alias values of different types but declare an integer-only return."""
+    if flag:
+        chosen = value
+    else:
+        chosen = label
+    return chosen
+
+
+@graph
+def alias_union(value: int, label: str, flag: bool) -> int | str:
     if flag:
         chosen = value
     else:
@@ -483,3 +490,21 @@ def nested_overwrite_missing_inner_else(value: int, flag: bool, flip: bool) -> i
         if flip:
             total = add(x=value, y=2)
     return total
+
+
+@graph
+def optional_second(flag: bool, value: int) -> int:
+    if flag:
+        chosen = add(x=value, y=0)
+    else:
+        chosen = task_module.maybe_add(x=value, flag=False)
+    return add(x=chosen + 1, y=0)
+
+
+@graph
+def optional_first(flag: bool, value: int) -> int:
+    if flag:
+        chosen = task_module.maybe_add(x=value, flag=False)
+    else:
+        chosen = add(x=value, y=0)
+    return add(x=chosen + 1, y=0)
