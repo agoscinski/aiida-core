@@ -41,6 +41,7 @@ from aiida.engine.processes.graphs.expressions import (
     Comparison,
     ComparisonChain,
     ComparisonOperator,
+    Comprehension,
     Conditional,
     FormatValue,
     Literal,
@@ -56,6 +57,7 @@ from aiida.engine.processes.graphs.expressions import (
     bind_member_arguments,
     check_format_type,
     check_member_argument_types,
+    comprehension_result,
     infer_arithmetic_type,
     infer_comparison_type,
     infer_conditional_type,
@@ -97,6 +99,7 @@ from aiida.engine.processes.graphs.port_declarations import (
 from aiida.engine.processes.graphs.process import GraphProcess
 from aiida.engine.processes.graphs.python_operations import (
     builtin_operation,
+    iteration_types,
     operation_spec,
     projection_operation,
 )
@@ -1897,6 +1900,8 @@ def _lower_expression(
         return _lower_subscript(state, inputs, expression, allow_call=allow_call)
     if isinstance(expression, (ast.List, ast.Dict)):
         return _lower_display(state, inputs, expression, allow_call=allow_call)
+    if isinstance(expression, (ast.ListComp, ast.DictComp)):
+        return _lower_comprehension(state, inputs, expression)
     if isinstance(expression, ast.Constant):
         try:
             value = ast.literal_eval(expression)
@@ -1920,6 +1925,55 @@ def _unsupported_reason(expression: ast.expr) -> str:
         if isinstance(expression, kinds):
             return guidance
     return 'put this calculation in a task instead'
+
+
+def _lower_comprehension(
+    state: _LoweringState, inputs: _ExpressionInputs, source: ast.ListComp | ast.DictComp
+) -> _Operand:
+    inputs.step_name(state)
+    if len(source.generators) != 1 or source.generators[0].is_async:
+        _reject(state, node=source, reason='comprehensions support one synchronous iteration source')
+    generator = source.generators[0]
+    target = generator.target
+    targets = target.elts if isinstance(target, ast.Tuple) else [target]
+    if not all(isinstance(item, ast.Name) for item in targets):
+        _reject(state, node=target, reason='comprehension targets must be plain names')
+    names = [item.id for item in targets if isinstance(item, ast.Name)]
+    try:
+        iterable = _lower_operand(state, inputs, generator.iter)
+        types = iteration_types(iterable.value_type)
+    except GraphTypeCheckError as exception:
+        _reject(state, node=generator.iter, reason=str(exception))
+    if len(types) != len(names) or len(set(names)) != len(names):
+        _reject(state, node=target, reason='comprehension targets must match the iteration member type')
+    slots = tuple(f'local_{source.lineno}_{source.col_offset}_{index}' for index in range(len(names)))
+    bindings = {
+        name: _Operand(Reference(path=slot), kind) for name, slot, kind in zip(names, slots, types, strict=True)
+    }
+    local = replace(state, locals={**state.locals, **bindings})
+
+    def pure(node: ast.expr) -> _Operand:
+        return _lower_operand(replace(local, deferred=local.deferred or node), inputs, node)
+
+    try:
+        filters = tuple(pure(item) for item in generator.ifs)
+        key = pure(source.key) if isinstance(source, ast.DictComp) else None
+        value = pure(source.elt if isinstance(source, ast.ListComp) else source.value)
+        for predicate in filters:
+            infer_not_type(predicate.value_type)
+        value_type = comprehension_result(value.value_type, None if key is None else key.value_type)
+    except GraphTypeCheckError as exception:
+        _reject(state, node=source, reason=str(exception))
+    return _Operand(
+        Comprehension(
+            source=iterable.expression,
+            slots=slots,
+            filters=tuple(predicate.expression for predicate in filters),
+            key=None if key is None else key.expression,
+            value=value.expression,
+        ),
+        value_type,
+    )
 
 
 def _lower_display(
