@@ -20,6 +20,7 @@ from aiida.common.loaders import get_object_loader
 from aiida.engine import Err, ExitCode, ExitCodeEnum, Ok, Result, task
 from aiida.engine.launch import run_get_node
 from aiida.engine.processes.graphs.ir import BranchControl, GraphIR, ProcessTask, TaskIR
+from aiida.engine.processes.graphs.lowering import GraphHandle
 from aiida.engine.processes.graphs.results import RestartErrors, _error_types, _result_contract
 from aiida.orm import CalculationNode, Int, SinglefileData, WorkflowNode
 from tests.engine.processes.graphs.programs import results, shelljobs, workchains
@@ -386,6 +387,30 @@ def test_matched_condition_rejected(declaration: t.Any, match: str) -> None:
     """Only `is` tests against declared enum members lower to member branches."""
     with pytest.raises(GraphLanguageError, match=match):
         declaration.build()
+
+
+@pytest.mark.parametrize(
+    ('declaration', 'match'),
+    [
+        pytest.param(results.catch_without_declared_failures, 'task with declared failures', id='infallible'),
+        pytest.param(results.catch_with_arguments, 'takes no arguments', id='arguments'),
+        pytest.param(results.catch_twice, 'can only catch once', id='repeated'),
+        pytest.param(results.catch_after_invocation, 'before invoking', id='postfix'),
+    ],
+)
+def test_invalid_catch_modifier(declaration: GraphHandle, match: str) -> None:
+    with pytest.raises(GraphLanguageError, match=match):
+        declaration.build()
+
+
+def test_catch_can_be_combined_with_alias() -> None:
+    spec = results.ratio_fallback.build()
+    assert isinstance(spec.task('signed_ratio'), ProcessTask)
+
+
+def test_catch_requires_graph_source() -> None:
+    with pytest.raises(GraphError, match='only available in a `@graph` body'):
+        results.divide.catch()
 
 
 def test_legacy_task_ir_without_exit_codes() -> None:

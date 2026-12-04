@@ -188,7 +188,7 @@ def ensure_result(value: float | None, error: ChainErrors | None) -> str:
 @graph
 def recover_unproduced(fail: bool) -> str:
     """Run a chain that may fail mapped without outputs, recovering on its error arm."""
-    ran = flaky_chain(fail=fail)
+    ran = flaky_chain.alias('flaky_chain').catch()(fail=fail)
     if ran.error is not None:
         selected = recover_chain(error=ran.error)
     else:

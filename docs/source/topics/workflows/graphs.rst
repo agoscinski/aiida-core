@@ -395,7 +395,7 @@ The body returns ``Ok`` with the outputs, or ``Err`` with the declared member:
 
     @graph
     def ratio_signed(numerator: float, denominator: float) -> float:
-        value, error = divide_signed(numerator=numerator, denominator=denominator)
+        value, error = divide_signed.catch()(numerator=numerator, denominator=denominator)
         if error is None:
             selected = value
         elif error is DivisionErrors.ZERO_DENOMINATOR:
@@ -404,7 +404,11 @@ The body returns ``Ok`` with the outputs, or ``Err`` with the declared member:
             selected = recover_negative(numerator=numerator, error=error)
         return selected
 
-The call unpacks into ``(value, error)``; exactly one arm is present.
+Use ``target.catch()(...)`` to explicitly capture a task's declared failures.
+Apply ``.catch()`` before invoking the task, not to the result.
+You can combine it with a call-site name, for example ``target.alias('attempt').catch()(...)``.
+A ``Result`` task exposes the same ``(value, error)`` pair as a bare call; the modifier does not change how existing calls handle failures.
+On success the error arm is absent; on a declared failure the value arm is absent.
 The success arm passes the value through, and each declared member routes to its own handler task.
 Only the present arm creates data nodes; the absent arm reaches downstream inputs as ``None``.
 The success type may be structured: a ``PortModel``, a pydantic model, or a named tuple declares a ``value`` namespace, stored field by field, and consuming tasks take the model as their input type:
@@ -438,7 +442,8 @@ A task without ``Result`` keeps its behavior too: returning an ``ExitCode`` exit
 Error enums need unique positive statuses with string messages; statuses must not clash with the engine exit codes.
 
 Process classes cannot annotate their returns, so a ``CalcJob`` or ``WorkChain`` task declares its failures with ``errors``.
-The enum maps the exit statuses the process may finish with onto declared members, and the call gains an ``error`` arm:
+The enum maps exit statuses to declared members.
+When you use ``.catch()`` on a mapped task, its outputs keep their declared names and expose the mapped member under ``error``:
 
 .. code:: python
 
@@ -465,7 +470,7 @@ The enum maps the exit statuses the process may finish with onto declared member
 
     @graph
     def recover_failing(text: SinglefileData, code: Code, arguments: list[str]) -> str:
-        ran = fail(code=code, arguments=arguments, nodes={'text': text})
+        ran = fail.catch()(code=code, arguments=arguments, nodes={'text': text})
         if ran.error is not None:
             selected = recover_shell(error=ran.error)
         else:
