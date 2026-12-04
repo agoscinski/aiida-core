@@ -120,7 +120,11 @@ def expression_mutability(expression: ValueExpr, inputs: BindingMutability) -> B
         if aliases == 'receiver':
             return expression_mutability(expression.operands[0], inputs)
         if aliases == 'all':
-            return all(expression_mutability(item, inputs) is True for item in expression.operands)
+            values = expression.operands[1::2] if expression.name == 'dict_display' else expression.operands
+            permissions = [expression_mutability(item, inputs) for item in values]
+            if any(permission is False for permission in permissions):
+                return False
+            return True if all(permission is True for permission in permissions) else None
         return True
     if isinstance(
         expression,

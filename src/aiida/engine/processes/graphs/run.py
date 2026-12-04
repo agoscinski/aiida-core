@@ -225,6 +225,9 @@ class GraphRun:
     dispatched: dict[str, int] = field(default_factory=dict)
     done: dict[str, int] = field(default_factory=dict)
     passed: dict[str, dict[str, t.Any]] = field(default_factory=dict)
+    _expression_permissions: dict[str, BindingMutability] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
     _ok: dict[int, bool] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -368,8 +371,10 @@ class GraphRun:
         if isinstance(step, TaskCall):
             return process_output_mutability(step)
         if isinstance(step, ExprStep):
-            _, mutability = self._bindings_for(step)
-            return {'result': expression_mutability(step.expression, mutability)}
+            if name not in self._expression_permissions:
+                _, mutability = self._bindings_for(step)
+                self._expression_permissions[name] = {'result': expression_mutability(step.expression, mutability)}
+            return self._expression_permissions[name]
         if name in self.passed:
             _, mutability = self._bindings_for(step)
             return mutability
@@ -443,6 +448,7 @@ class GraphRun:
             self._begin_loop(graph_step, inputs, mutability, step)
         elif isinstance(graph_step, ExprStep):
             self._evaluate_expression(graph_step, inputs)
+            self._expression_permissions[name] = {'result': expression_mutability(graph_step.expression, mutability)}
         else:
             assert isinstance(graph_step, ProcessCall)
             for ports in graph_step.input_ports():

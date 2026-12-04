@@ -16,6 +16,7 @@ from aiida import orm
 from aiida.common.exceptions import GraphLanguageError, GraphRuntimeError, GraphTypeCheckError
 from aiida.engine import _checkpoint_pickle
 from aiida.engine.launch import run_get_node
+from aiida.engine.processes.graphs import run as run_module
 from aiida.engine.processes.graphs.expressions import (
     BinaryOperation,
     BinaryOperator,
@@ -528,6 +529,23 @@ def test_generated_step_names_reserve_pending_names() -> None:
     assert template.predecessors(evaluation.name) == {'expression', 'expression_2_2'}
 
 
+def test_shared_expression_permissions_are_cached_after_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    template = expressions.shared_operands.build()
+    state = GraphRun(template, given={'value': 2})
+    state.step()
+    restored = GraphRun.from_dict(template, state.given, state.to_dict())
+    original = run_module.expression_mutability
+    evaluated = []
+
+    def count(expression, inputs):
+        evaluated.append(expression)
+        return original(expression, inputs)
+
+    monkeypatch.setattr(run_module, 'expression_mutability', count)
+    assert restored._step_output_mutability('expression_4') == {'result': True}
+    assert len(evaluated) == 4
+
+
 def test_member_keyword_order_survives_serialization() -> None:
     template = expressions.reversed_keywords.build()
     loaded = GraphIR.from_dict(json.loads(json.dumps(template.to_dict(), sort_keys=True)))
@@ -536,3 +554,12 @@ def test_member_keyword_order_survives_serialization() -> None:
     assert list(expression.arguments) == ['signed', 'byteorder', 'length']
     with pytest.raises(GraphRuntimeError, match='divide by zero'):
         GraphRun(loaded, given={'value': 1, 'zero': 0, 'values': [1]}).step()
+
+
+@pytest.mark.parametrize('permission', [True, False, None])
+def test_dict_display_permissions_only_follow_values(permission: bool | None) -> None:
+    from aiida.engine.processes.graphs.bindings import expression_mutability
+    from aiida.engine.processes.graphs.expressions import Application
+
+    expression = Application(name='dict_display', operands=(Reference(path='key'), Reference(path='value')))
+    assert expression_mutability(expression, {'key': False, 'value': permission}) is permission

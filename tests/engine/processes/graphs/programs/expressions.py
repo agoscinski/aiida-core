@@ -169,6 +169,14 @@ def expression_name_collision(value: int) -> int:
 
 
 @graph
+def shared_operands(value: int) -> int:
+    first = value + 1
+    left = first + 1
+    right = first + 2
+    return add(x=left + right, y=0)
+
+
+@graph
 def reversed_keywords(value: int, zero: int, values: list[int]) -> int:
     encoded = value.to_bytes(signed=value // zero == 0, byteorder='little', length=values[9])
     return add(x=int.from_bytes(encoded), y=0)
