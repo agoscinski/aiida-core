@@ -218,7 +218,7 @@ def _input_ports_at(step: GraphStep, path: str) -> list[InputPort | PortNamespac
 
 def input_declarations_at(step: GraphStep, path: str) -> tuple[PortDeclaration, ...]:
     """Find the boundary declarations of a dispatched control-flow region."""
-    if not path or not isinstance(step, (BranchControl, LoopControl)):
+    if not path or isinstance(step, ProcessCall):
         return ()
     return tuple(
         declaration
@@ -602,6 +602,11 @@ class GraphStep(abc.ABC):
         return self.KIND
 
     @property
+    def input_declarations(self) -> tuple[PortNamespaceDeclaration, ...]:
+        """Return the input contracts of dispatched bodies; native steps have none."""
+        return ()
+
+    @property
     @abc.abstractmethod
     def output_type(self) -> NamespaceType:
         """Describe the types of named results that can supply dependencies."""
@@ -710,6 +715,12 @@ class GraphCall(ProcessCall):
     KIND: t.ClassVar[_StepKind] = 'graph'
     body: GraphIR
 
+    @property
+    @override
+    def input_declarations(self) -> tuple[PortNamespaceDeclaration, ...]:
+        """Return the called graph's input contract."""
+        return (self.body.input_declaration,)
+
     @override
     def input_ports(self) -> tuple[PortNamespace, ...]:
         """Return the called graph's process inputs."""
@@ -769,6 +780,7 @@ class BranchControl(GraphStep):
         return self.body, self.otherwise
 
     @property
+    @override
     def input_declarations(self) -> tuple[PortNamespaceDeclaration, ...]:
         """Describe the bindings consumed by either arm, excluding the condition."""
         return tuple(branch.input_declaration for branch in self.branches)
@@ -809,6 +821,7 @@ class LoopControl(GraphStep):
     max_iterations: int = 1000
 
     @property
+    @override
     def input_declarations(self) -> tuple[PortNamespaceDeclaration, ...]:
         """Describe the initial bindings captured by the loop body."""
         return (self.body.input_declaration,)
@@ -878,6 +891,12 @@ class TaskCall(ProcessCall):
 
     KIND: t.ClassVar[_StepKind] = 'process'
     spec: TaskIR
+
+    @property
+    @override
+    def input_declarations(self) -> tuple[PortNamespaceDeclaration, ...]:
+        """Return the fixed input contract of the task process."""
+        return (self.spec.input_declaration,)
 
     @override
     def input_ports(self) -> tuple[PortNamespace, ...]:
