@@ -135,7 +135,6 @@ _VALUE_REJECTIONS: dict[tuple[type[ast.expr], ...], str] = {
         'scatter over runtime data has no fixed list of call sites; write out one call per value instead'
     ),
     (ast.Lambda,): 'anonymous functions carry no importable declaration; write a task instead',
-    (ast.Call,): 'nested calls hide a call site; put the inner call on its own line first',
     (ast.Tuple, ast.Set): 'collections enter as declared inputs; provide collections as graph inputs instead',
     (ast.Await, ast.Yield, ast.YieldFrom): (
         'tasks run to completion on workers; tasks cannot wait or pause; write plain steps instead'
@@ -695,7 +694,7 @@ def _lower_return(state: _LoweringState, expression: ast.expr) -> dict[str, _Ref
         lowered = _lower_return_value(state, expression)
         assert isinstance(lowered, dict)
         return lowered
-    reference = _lower_value(state, expression, allow_call=True)
+    reference = _lower_value(state, expression)
     if not isinstance(reference, _Reference) or (
         not reference.port and not isinstance(reference.contract, PortNamespaceDeclaration)
     ):
@@ -724,7 +723,7 @@ def _lower_return_value(state: _LoweringState, expression: ast.expr) -> _Referen
                 _reject(state, node=expression, reason=msg)
             nested[key.value] = _lower_return_value(state, value)
         return nested
-    reference = _lower_value(state, expression, allow_call=True)
+    reference = _lower_value(state, expression)
     if not isinstance(reference, _Reference):
         msg = 'graphs return existing nodes rather than creating data; ' + 'return a task output or graph input instead'
         _reject(state, node=expression, reason=msg)
@@ -760,9 +759,7 @@ def _lower_assignment(state: _LoweringState, statement: ast.stmt, *, rebind: boo
                 + 'assign each result a new name instead of reusing one'
             )
             _reject(state, node=statement, reason=msg)
-    reference = _lower_value(
-        state, statement.value, allow_call=isinstance(statement.value, ast.Call), place_literal=True
-    )
+    reference = _lower_value(state, statement.value, place_literal=True)
     assert isinstance(reference, _Reference)
     for name in names:
         state.bind(name, reference)
@@ -786,7 +783,7 @@ def _lower_unpack(state: _LoweringState, statement: ast.Assign, *, rebind: bool 
             + 'each line must call a task or graph instead'
         )
         _reject(state, node=statement.value, reason=msg)
-    ref = _lower_value(state, statement.value, allow_call=True)
+    ref = _lower_value(state, statement.value)
     assert isinstance(ref, _Reference)
     if not isinstance(ref.contract, PortNamespaceDeclaration):
         if len(names) == 1:
@@ -1379,6 +1376,17 @@ def _bind_positional(
     return keywords
 
 
+def _is_namespace_reference(expression: ast.expr) -> bool:
+    """Recognize existing names and static field paths without lowering computations."""
+    if isinstance(expression, ast.Name):
+        return True
+    if isinstance(expression, ast.Attribute):
+        return _is_namespace_reference(expression.value)
+    if isinstance(expression, ast.Subscript) and isinstance(expression.slice, ast.Constant):
+        return isinstance(expression.slice.value, str) and _is_namespace_reference(expression.value)
+    return False
+
+
 def _spread_keywords(
     state: _LoweringState,
     *,
@@ -1396,7 +1404,7 @@ def _spread_keywords(
             expanded.append(keyword)
             continue
         label = keyword.value.id if isinstance(keyword.value, ast.Name) else '<value>'
-        reference = _lower_value(state, keyword.value)
+        reference = _lower_value(state, keyword.value) if _is_namespace_reference(keyword.value) else None
         if not isinstance(reference, _Reference) or not isinstance(reference.contract, PortNamespaceDeclaration):
             msg = (
                 'spreading copies a whole namespace wire by wire, so only a namespace-typed name spreads; '
@@ -1537,7 +1545,7 @@ def _lower_input(
         try:
             value = ast.literal_eval(expression)
         except (ValueError, TypeError):
-            yield path, _lower_value(state, expression, allow_call=True)
+            yield path, _lower_value(state, expression)
             return
         try:
             checked = json_default(value)
@@ -1550,13 +1558,11 @@ def _lower_input(
         assert isinstance(checked, dict)
         yield path, checked
         return
-    yield path, _lower_value(state, expression, allow_call=True)
+    yield path, _lower_value(state, expression)
 
 
-def _lower_operand(
-    state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr, *, allow_call: bool = True
-) -> _Operand:
-    return inputs.read(state, _lower_expression(state, inputs, expression, allow_call=allow_call))
+def _lower_operand(state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr) -> _Operand:
+    return inputs.read(state, _lower_expression(state, inputs, expression))
 
 
 _COMPARISON_SYNTAX: t.Final = {
@@ -1800,12 +1806,10 @@ def _lower_member_call(
     return _Operand(expression, result_type)
 
 
-def _lower_value(
-    state: _LoweringState, expression: ast.expr, *, allow_call: bool = False, place_literal: bool = False
-) -> _Value:
+def _lower_value(state: _LoweringState, expression: ast.expr, *, place_literal: bool = False) -> _Value:
     """Place any steps needed by the AST expression, or return an existing value."""
     inputs = _ExpressionInputs()
-    value = _lower_expression(state, inputs, expression, allow_call=allow_call)
+    value = _lower_expression(state, inputs, expression)
     if isinstance(value, _Reference):
         return value
     if isinstance(value, Literal) and not place_literal and not isinstance(value.value, bytes):
@@ -1856,10 +1860,10 @@ def _lower_fstring(state: _LoweringState, inputs: _ExpressionInputs, source: ast
 
 
 def _lower_expression(
-    state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr, *, allow_call: bool = False
+    state: _LoweringState, inputs: _ExpressionInputs, expression: ast.expr
 ) -> Literal | _Reference | _Operand:
     """Resolve an AST node to a literal, a graph endpoint, or an evaluator operand."""
-    if allow_call and isinstance(expression, ast.Call):
+    if isinstance(expression, ast.Call):
         return _lower_call_expression(state, inputs, expression)
     if isinstance(expression, (ast.BinOp, ast.Compare)):
         return _lower_python_operator(state, inputs, expression)
@@ -1895,12 +1899,12 @@ def _lower_expression(
             _reject(state, node=expression, reason=msg)
         return state.resolve(expression.id)
     if isinstance(expression, ast.Attribute):
-        receiver = _lower_expression(state, inputs, expression.value, allow_call=allow_call)
+        receiver = _lower_expression(state, inputs, expression.value)
         return _select_field(state, inputs, receiver, expression.attr, expression)
     if isinstance(expression, ast.Subscript):
-        return _lower_subscript(state, inputs, expression, allow_call=allow_call)
+        return _lower_subscript(state, inputs, expression)
     if isinstance(expression, (ast.List, ast.Dict)):
-        return _lower_display(state, inputs, expression, allow_call=allow_call)
+        return _lower_display(state, inputs, expression)
     if isinstance(expression, (ast.ListComp, ast.DictComp)):
         return _lower_comprehension(state, inputs, expression)
     if isinstance(expression, ast.Constant):
@@ -1977,9 +1981,7 @@ def _lower_comprehension(
     )
 
 
-def _lower_display(
-    state: _LoweringState, inputs: _ExpressionInputs, source: ast.List | ast.Dict, *, allow_call: bool
-) -> _Operand:
+def _lower_display(state: _LoweringState, inputs: _ExpressionInputs, source: ast.List | ast.Dict) -> _Operand:
     inputs.step_name(state)
     if isinstance(source, ast.List):
         name = 'list_display'
@@ -1992,19 +1994,19 @@ def _lower_display(
                 _reject(state, node=source, reason='dict displays do not support unpacking')
             nodes.extend((key, value))
     try:
-        return _application(name, tuple(_lower_operand(state, inputs, item, allow_call=allow_call) for item in nodes))
+        return _application(name, tuple(_lower_operand(state, inputs, item) for item in nodes))
     except GraphTypeCheckError as exception:
         _reject(state, node=source, reason=str(exception))
 
 
 def _lower_subscript(
-    state: _LoweringState, inputs: _ExpressionInputs, source: ast.Subscript, *, allow_call: bool
+    state: _LoweringState, inputs: _ExpressionInputs, source: ast.Subscript
 ) -> Literal | _Reference | _Operand:
     selector = source.slice
     field = isinstance(selector, ast.Constant) and isinstance(selector.value, str)
     if not field:
         inputs.step_name(state)
-    value = _lower_expression(state, inputs, source.value, allow_call=allow_call)
+    value = _lower_expression(state, inputs, source.value)
     if isinstance(selector, ast.Constant) and isinstance(selector.value, str):
         kind = LeafType(types=(type(value.value),)) if isinstance(value, Literal) else value.value_type
         if isinstance(kind, NamespaceType) or (not kind.element and not (kind.types and dict in kind.types)):
@@ -2014,11 +2016,11 @@ def _lower_subscript(
         if isinstance(selector, ast.Slice):
             none = _Operand(Literal(value=None), LeafType(types=(type(None),)))
             bounds = tuple(
-                none if bound is None else _lower_operand(state, inputs, bound, allow_call=allow_call)
+                none if bound is None else _lower_operand(state, inputs, bound)
                 for bound in (selector.lower, selector.upper, selector.step)
             )
             return _application('slice', (receiver, *bounds))
-        index = _lower_operand(state, inputs, selector, allow_call=allow_call)
+        index = _lower_operand(state, inputs, selector)
         return _application('index', (receiver, index))
     except GraphTypeCheckError as exception:
         _reject(state, node=source, reason=str(exception))

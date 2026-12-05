@@ -34,6 +34,24 @@ def displays(value: int) -> int:
 
 
 @graph
+def assigned_builtin_list(value: int) -> int:
+    values = [abs(value)]
+    return add(x=values[0], y=0)
+
+
+@graph
+def assigned_builtin_dict(value: int) -> int:
+    values = {'count': abs(value)}
+    return add(x=values['count'], y=0)
+
+
+@graph
+def assigned_builtin_slice(values: list[int], start: int) -> int:
+    tail = values[abs(start) :]
+    return add(x=sum(tail), y=0)
+
+
+@graph
 def encoded(text: str, encoding: str) -> int:
     """Pass the bytes result directly to a registered integer member."""
     return add(x=int.from_bytes(bytes(text, encoding)), y=0)

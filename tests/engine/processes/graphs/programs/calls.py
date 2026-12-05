@@ -108,6 +108,17 @@ def spread_bundle(bundle: AddBundle) -> int:
 
 
 @graph
+def forward_add_bundle(bundle: AddBundle) -> AddBundle:
+    return bundle
+
+
+@graph
+def spread_call(bundle: AddBundle) -> int:
+    """A spread must read an existing namespace, not schedule a new call."""
+    return add(**forward_add_bundle(bundle=bundle))
+
+
+@graph
 def spread_nested(bundle: ConfigBundle) -> int:
     """Spread a namespace-typed port whole."""
     return read_nested_count(**bundle)

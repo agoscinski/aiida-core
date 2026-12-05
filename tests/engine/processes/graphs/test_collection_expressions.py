@@ -32,6 +32,9 @@ pytestmark = pytest.mark.presto
     [
         (collection_expressions.aggregate, {'values': [1, 2, 3], 'mapping': {'x': -4}, 'text': 'abcde'}, 12),
         (collection_expressions.displays, {'value': 2}, 7),
+        (collection_expressions.assigned_builtin_list, {'value': -2}, 2),
+        (collection_expressions.assigned_builtin_dict, {'value': -3}, 3),
+        (collection_expressions.assigned_builtin_slice, {'values': [10, 2, 3], 'start': -1}, 5),
         (collection_expressions.encoded, {'text': 'A', 'encoding': 'ascii'}, 65),
         (collection_expressions.mapped, {'values': [-1, 2, 3], 'factor': 3}, 17),
         (collection_expressions.rebuilt, {'mapping': {'X': 2, 'Y': 9}}, 5),

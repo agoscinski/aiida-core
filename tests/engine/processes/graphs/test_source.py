@@ -247,6 +247,7 @@ def test_defaulted_none_falls_back_to_default() -> None:
         pytest.param(calls.starred_call, 'list each input by name', id='starred'),
         pytest.param(calls.spread_missing, 'is missing required inputs', id='spread-missing'),
         pytest.param(calls.spread_leaf, 'only a namespace-typed name spreads', id='spread-leaf'),
+        pytest.param(calls.spread_call, 'only a namespace-typed name spreads', id='spread-call'),
         pytest.param(calls.spread_override, 'given twice', id='spread-override'),
         pytest.param(calls.spread_double, 'given twice', id='spread-double'),
         pytest.param(calls.spread_extra, 'matches no input', id='spread-extra'),
