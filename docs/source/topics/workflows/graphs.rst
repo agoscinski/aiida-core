@@ -244,7 +244,10 @@ The launch value can be a mapping or a model instance.
 Tasks receive the namespace as an attribute-accessible mapping, so methods defined on the model are unavailable inside the task.
 Graphs pass whole namespaces or single fields on to tasks, either by naming the whole output or by spreading it with ``**``; the original input nodes are kept.
 Missing required inputs are reported together in one ``MissingRequiredInputsError``.
-Default factories run once, when the intermediate representation is built, and must return JSON values; each launch receives its own copy.
+Graph input default factories run once when the graph is built.
+Function task input default factories run once when the task's process specification is built.
+Both take no arguments and must return finite JSON-compatible values.
+Each launch receives its own copy of the default.
 
 .. _topics:workflows:graphs:spreading:
 
