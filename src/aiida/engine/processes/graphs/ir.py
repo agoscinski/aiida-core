@@ -217,9 +217,7 @@ def _input_ports_at(step: GraphStep, path: str) -> list[InputPort | PortNamespac
 
 
 def input_declarations_at(step: GraphStep, path: str) -> tuple[PortDeclaration, ...]:
-    """Find the boundary declarations of a dispatched control-flow region."""
-    if not path or isinstance(step, ProcessCall):
-        return ()
+    """Find the declared inputs of a dispatched process or region."""
     return tuple(
         declaration
         for namespace in step.input_declarations

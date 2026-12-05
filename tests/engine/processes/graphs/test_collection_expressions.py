@@ -9,12 +9,13 @@
 """Build, execute, and resume typed collection expressions."""
 
 import json
+import typing as t
 
 import pytest
 
 from aiida import orm
 from aiida.common.exceptions import GraphLanguageError, GraphRuntimeError, GraphTypeCheckError, GraphValidationError
-from aiida.engine import _checkpoint_pickle, run_get_node
+from aiida.engine import Forward, _checkpoint_pickle, graph, run_get_node, task
 from aiida.engine.processes.graphs.expressions import MemberCall
 from aiida.engine.processes.graphs.ir import ExprStep, GraphIR
 from aiida.engine.processes.graphs.lowering import GraphHandle
@@ -224,3 +225,31 @@ def test_element_type_through_graph_boundary() -> None:
     assert GraphIR.from_dict(json.loads(json.dumps(template.to_dict()))) == template
     outputs, _ = run_get_node(declaration, values=[9])
     assert outputs['result'].value == 10
+
+
+@task
+def total(values: list[int]) -> int:
+    return sum(values)
+
+
+@graph
+def forwarded(bundle: t.Annotated[t.Any, Forward(total)]) -> int:
+    return total(**bundle)
+
+
+@pytest.mark.usefixtures('aiida_profile_clean')
+def test_forwarded_collection_validates_members() -> None:
+    template = forwarded.build()
+    assert GraphIR.from_dict(template.to_dict()) == template
+    with pytest.raises(GraphValidationError, match=r'values\[0\]: expected int, got str'):
+        run_get_node(forwarded, bundle={'values': ['bad']})
+
+
+@graph
+def wrong_member(text: str) -> int:
+    return total(values=[text])
+
+
+def test_expression_collection_edge_checks_members() -> None:
+    with pytest.raises(GraphTypeCheckError, match=r'members.*`str` cannot feed `int`'):
+        wrong_member.build()
